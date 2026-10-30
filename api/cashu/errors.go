@@ -8,6 +8,7 @@ var (
 	ErrMeltAlreadyPaid            = errors.New("melt already paid")
 	ErrQuoteIsPending             = errors.New("quote is pending")
 	ErrQuoteExpired               = errors.New("quote expired")
+	ErrOutputPending              = errors.New("output is pending")
 	ErrUnitNotSupported           = errors.New("unit not supported")
 	ErrDifferentInputOutputUnit   = errors.New("different input output unit")
 	ErrNotEnoughtProofs           = errors.New("not enough proofs")
