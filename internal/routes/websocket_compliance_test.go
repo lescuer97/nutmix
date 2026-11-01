@@ -22,7 +22,7 @@ type websocketComplianceDB struct{ database.MintDB }
 func (websocketComplianceDB) GetTx(context.Context) (pgx.Tx, error)  { return nil, nil }
 func (websocketComplianceDB) Commit(context.Context, pgx.Tx) error   { return nil }
 func (websocketComplianceDB) Rollback(context.Context, pgx.Tx) error { return nil }
-func (websocketComplianceDB) GetProofsFromSecretCurve(pgx.Tx, []cashu.WrappedPublicKey) (cashu.Proofs, error) {
+func (websocketComplianceDB) GetProofsFromSecretCurve(context.Context, pgx.Tx, []cashu.WrappedPublicKey) (cashu.Proofs, error) {
 	return nil, nil
 }
 

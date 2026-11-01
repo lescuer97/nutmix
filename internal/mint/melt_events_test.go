@@ -82,7 +82,7 @@ func (db *meltEventDB) Rollback(context.Context, pgx.Tx) error {
 	return db.rollbackErr
 }
 
-func (db *meltEventDB) GetMeltRequestById(pgx.Tx, string) (cashu.MeltRequestDB, error) {
+func (db *meltEventDB) GetMeltRequestById(context.Context, pgx.Tx, string) (cashu.MeltRequestDB, error) {
 	return db.quote, nil
 }
 
@@ -90,7 +90,7 @@ func (db *meltEventDB) GetMintRequestByRequest(pgx.Tx, string) (cashu.MintReques
 	return cashu.MintRequestDB{}, pgx.ErrNoRows //nolint:exhaustruct // No matching request.
 }
 
-func (db *meltEventDB) GetProofsFromQuote(_ pgx.Tx, quote string) (cashu.Proofs, error) {
+func (db *meltEventDB) GetProofsFromQuote(_ context.Context, _ pgx.Tx, quote string) (cashu.Proofs, error) {
 	proofs := cashu.Proofs{}
 	for _, proof := range db.proofs {
 		if db.deleted[proof.Y.ToHex()] {
@@ -103,7 +103,7 @@ func (db *meltEventDB) GetProofsFromQuote(_ pgx.Tx, quote string) (cashu.Proofs,
 	return proofs, nil
 }
 
-func (db *meltEventDB) GetProofsFromSecretCurve(_ pgx.Tx, ys []cashu.WrappedPublicKey) (cashu.Proofs, error) {
+func (db *meltEventDB) GetProofsFromSecretCurve(_ context.Context, _ pgx.Tx, ys []cashu.WrappedPublicKey) (cashu.Proofs, error) {
 	proofs := cashu.Proofs{}
 	for _, y := range ys {
 		key := y.ToHex()
@@ -117,11 +117,11 @@ func (db *meltEventDB) GetProofsFromSecretCurve(_ pgx.Tx, ys []cashu.WrappedPubl
 	return proofs, nil
 }
 
-func (db *meltEventDB) GetRestoreSigsFromBlindedMessages(pgx.Tx, []cashu.WrappedPublicKey) ([]cashu.RecoverSigDB, error) {
-	return nil, nil
+func (db *meltEventDB) CheckBlindMessagesAvailable(context.Context, pgx.Tx, []cashu.WrappedPublicKey) error {
+	return nil
 }
 
-func (db *meltEventDB) GetMeltChangeByQuote(_ pgx.Tx, quote string) ([]cashu.MeltChange, error) {
+func (db *meltEventDB) LoadPendingMeltChangeForUpdate(_ context.Context, _ pgx.Tx, quote string) ([]cashu.MeltChange, error) {
 	messages := db.change[quote]
 	change := make([]cashu.MeltChange, 0, len(messages))
 	for _, message := range messages {
@@ -130,7 +130,7 @@ func (db *meltEventDB) GetMeltChangeByQuote(_ pgx.Tx, quote string) ([]cashu.Mel
 	return change, nil
 }
 
-func (db *meltEventDB) SaveProof(_ pgx.Tx, proofs []cashu.Proof) error {
+func (db *meltEventDB) SaveProof(_ context.Context, _ pgx.Tx, proofs []cashu.Proof) error {
 	staged := append([]cashu.Proof(nil), proofs...)
 	db.staged = append(db.staged, func() {
 		for _, proof := range staged {
@@ -142,7 +142,7 @@ func (db *meltEventDB) SaveProof(_ pgx.Tx, proofs []cashu.Proof) error {
 	return nil
 }
 
-func (db *meltEventDB) SetProofsState(_ pgx.Tx, proofs cashu.Proofs, state cashu.ProofState) error {
+func (db *meltEventDB) SetProofsState(_ context.Context, _ pgx.Tx, proofs cashu.Proofs, state cashu.ProofState) error {
 	staged := append(cashu.Proofs(nil), proofs...)
 	db.staged = append(db.staged, func() {
 		for _, proof := range staged {
@@ -158,7 +158,7 @@ func (db *meltEventDB) SetProofsState(_ pgx.Tx, proofs cashu.Proofs, state cashu
 	return nil
 }
 
-func (db *meltEventDB) DeleteProofs(_ pgx.Tx, proofs cashu.Proofs) error {
+func (db *meltEventDB) DeleteProofs(_ context.Context, _ pgx.Tx, proofs cashu.Proofs) error {
 	staged := append(cashu.Proofs(nil), proofs...)
 	db.staged = append(db.staged, func() {
 		for _, proof := range staged {
@@ -170,7 +170,7 @@ func (db *meltEventDB) DeleteProofs(_ pgx.Tx, proofs cashu.Proofs) error {
 	return nil
 }
 
-func (db *meltEventDB) ChangeMeltRequestState(_ pgx.Tx, _ string, state cashu.ACTION_STATE, melted bool, feePaid uint64) error {
+func (db *meltEventDB) ChangeMeltRequestState(_ context.Context, _ pgx.Tx, _ string, state cashu.ACTION_STATE, melted bool, feePaid uint64) error {
 	db.staged = append(db.staged, func() {
 		db.quote.State = state
 		db.quote.Melted = melted
@@ -179,28 +179,44 @@ func (db *meltEventDB) ChangeMeltRequestState(_ pgx.Tx, _ string, state cashu.AC
 	return nil
 }
 
-func (db *meltEventDB) AddPreimageMeltRequest(_ pgx.Tx, _ string, preimage string) error {
+func (db *meltEventDB) AddPreimageMeltRequest(_ context.Context, _ pgx.Tx, _ string, preimage string) error {
 	db.staged = append(db.staged, func() { db.quote.PaymentPreimage = preimage })
 	return nil
 }
 
-func (db *meltEventDB) ChangeCheckingId(_ pgx.Tx, _ string, checkingId string) error {
+func (db *meltEventDB) ChangeCheckingId(_ context.Context, _ pgx.Tx, _ string, checkingId string) error {
 	db.staged = append(db.staged, func() { db.quote.CheckingId = checkingId })
 	return nil
 }
 
-func (db *meltEventDB) SaveMeltChange(_ pgx.Tx, change []cashu.BlindedMessage, quote string) error {
+func (db *meltEventDB) ReserveMeltChangeOutputs(_ context.Context, _ pgx.Tx, change []cashu.BlindedMessage, quote string) error {
 	staged := append([]cashu.BlindedMessage(nil), change...)
 	db.staged = append(db.staged, func() { db.change[quote] = append(db.change[quote], staged...) })
 	return nil
 }
 
-func (db *meltEventDB) DeleteChangeByQuote(_ pgx.Tx, quote string) error {
+func (db *meltEventDB) ReleasePendingMeltChangeOutputs(_ context.Context, _ pgx.Tx, quote string) error {
 	db.staged = append(db.staged, func() { delete(db.change, quote) })
 	return nil
 }
 
-func (db *meltEventDB) SaveRestoreSigs(pgx.Tx, []cashu.RecoverSigDB) error { return nil }
+func (db *meltEventDB) CompleteMeltSettlement(ctx context.Context, tx pgx.Tx, cmd database.MeltSettlementCommand) (database.MeltSettlementResult, error) {
+	quote := db.quote
+	quote.State, quote.Melted, quote.FeePaid, quote.PaymentPreimage = cashu.PAID, true, cmd.LightningFee, cmd.Preimage
+	for _, sig := range cmd.Outputs {
+		quote.Change = append(quote.Change, sig.GetBlindSignature())
+	}
+	proofs := append(cashu.Proofs(nil), cmd.Inputs...)
+	proofs.SetProofsState(cashu.PROOF_SPENT)
+	db.staged = append(db.staged, func() {
+		db.quote = quote
+		delete(db.change, quote.Quote)
+		for _, p := range proofs {
+			db.proofs[p.Y.ToHex()] = p
+		}
+	})
+	return database.MeltSettlementResult{Quote: quote, Proofs: proofs, AlreadyCompleted: false}, nil
+}
 
 // meltEventSigner is a Docker-independent signer double. The embedded Signer
 // makes any unexpected call fail loudly instead of silently succeeding.
@@ -498,7 +514,7 @@ func TestMeltEventsNoUnspentWhenCleanupCommitFails(t *testing.T) {
 // finalization commit emits no SPENT/PAID terminal event.
 func TestMeltEventsNoTerminalEventWhenFinalizeCommitFails(t *testing.T) {
 	f := newWatchedMelt(t, "melt-events-finalize-commit-fail")
-	f.db.commitErrAt = 3
+	f.db.commitErrAt = 4
 
 	mint := newEventMint(f.db, newMeltEventSuccessBackend(), f.observer)
 

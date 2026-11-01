@@ -103,7 +103,7 @@ type refreshBarrierBackend struct {
 	release chan struct{}
 }
 
-func (b refreshBarrierBackend) CheckPayed(string, *zpay32.Invoice, string) (lightning.PaymentStatus, string, cashu.Amount, error) {
+func (b refreshBarrierBackend) CheckPayed(context.Context, string, *zpay32.Invoice, string) (lightning.PaymentStatus, string, cashu.Amount, error) {
 	close(b.checked)
 	<-b.release
 	return lightning.FAILED, "", cashu.NewAmount(cashu.Sat, 0), nil
@@ -132,7 +132,9 @@ func TestTransitionStaleMeltRefreshDoesNotOverwriteCompletion(t *testing.T) {
 	quote := db.quote
 	quote.State, quote.Melted = cashu.PAID, true
 	data := bolt11MeltData{Unit: cashu.Sat, Fee: cashu.NewAmount(cashu.Sat, 0), AmountProofs: cashu.NewAmount(cashu.Sat, meltEventAmount)}
-	_, _, spent, err := m.finalizePaidBolt11Melt(context.Background(), data, cashu.PostMeltBolt11Request{Quote: quote.Quote, Inputs: proofs, Outputs: nil}, quote, cashu.NewAmount(cashu.Sat, 0))
+	op := m.beginMeltOperation(quote.Quote)
+	_, _, spent, err := m.finalizeMeltForOperation(context.Background(), data, cashu.PostMeltBolt11Request{Quote: quote.Quote, Inputs: proofs, Outputs: nil}, quote, cashu.NewAmount(cashu.Sat, 0), op)
+	m.endMeltOperation(op)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +192,9 @@ func TestTransitionStalePaymentResultDoesNotOverwriteCompletion(t *testing.T) {
 	quote.State, quote.Melted = cashu.PAID, true
 	quote.PaymentPreimage = "settled"
 	data := bolt11MeltData{Unit: cashu.Sat, Fee: cashu.NewAmount(cashu.Sat, 0), AmountProofs: cashu.NewAmount(cashu.Sat, meltEventAmount)}
-	if _, _, _, err := m.finalizePaidBolt11Melt(context.Background(), data, request, quote, cashu.NewAmount(cashu.Sat, 0)); err != nil {
+	op := m.beginMeltOperation(quote.Quote)
+	defer m.endMeltOperation(op)
+	if _, _, _, err := m.finalizeMeltForOperation(context.Background(), data, request, quote, cashu.NewAmount(cashu.Sat, 0), op); err != nil {
 		t.Fatal(err)
 	}
 	close(backend.release)

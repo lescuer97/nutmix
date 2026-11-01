@@ -17,7 +17,7 @@ type losingSettlementResult struct {
 	quote    cashu.MeltRequestDB
 }
 
-func TestLosingMeltSettlementPreservesOnlyMatchingGenerationChange(t *testing.T) {
+func TestLosingMeltSettlementReturnsDurableWinnerChange(t *testing.T) {
 	for _, phase := range []string{"subscription-refresh", "finalization"} {
 		for _, outcome := range []string{"matching", "different-settlement", "different-generation"} {
 			t.Run(phase+"/"+outcome, func(t *testing.T) {
@@ -68,7 +68,9 @@ func TestLosingMeltSettlementPreservesOnlyMatchingGenerationChange(t *testing.T)
 						}
 					} else {
 						data := bolt11MeltData{Unit: cashu.Sat, Fee: cashu.NewAmount(cashu.Sat, 0), AmountProofs: cashu.NewAmount(cashu.Sat, proofs[0].Amount)}
-						result.quote, result.response, _, result.err = m.finalizePaidBolt11Melt(context.Background(), data, request, prepared, cashu.NewAmount(cashu.Sat, 0))
+						op := m.beginMeltOperation(prepared.Quote)
+						result.quote, result.response, _, result.err = m.finalizeMeltForOperation(context.Background(), data, request, prepared, cashu.NewAmount(cashu.Sat, 0), op)
+						m.endMeltOperation(op)
 					}
 					done <- result
 				}()
@@ -102,7 +104,7 @@ func TestLosingMeltSettlementPreservesOnlyMatchingGenerationChange(t *testing.T)
 					m.transitionMu.Lock()
 					tx, updateErr := db.GetTx(context.Background())
 					if updateErr == nil {
-						updateErr = db.AddPreimageMeltRequest(tx, request.Quote, outcome)
+						updateErr = db.AddPreimageMeltRequest(context.Background(), tx, request.Quote, outcome)
 					}
 					if updateErr == nil {
 						updateErr = db.Commit(context.Background(), tx)
@@ -123,10 +125,7 @@ func TestLosingMeltSettlementPreservesOnlyMatchingGenerationChange(t *testing.T)
 				if result.response.State != cashu.PAID || result.response.PaymentPreimage != preimage {
 					t.Fatalf("loser replaced fresh persisted settlement: %+v", result.response)
 				}
-				wantChange := 0
-				if outcome == "matching" {
-					wantChange = 1
-				}
+				wantChange := len(winner.Change)
 				if len(result.response.Change) != wantChange {
 					t.Fatalf("losing response change count = %d, want %d", len(result.response.Change), wantChange)
 				}
@@ -152,7 +151,7 @@ func TestLosingMeltSettlementPreservesOnlyMatchingGenerationChange(t *testing.T)
 						paidEvents++
 					}
 				}
-				if paidEvents != 1 || len(db.quote.Change) != 0 || len(m.meltOperations) != 0 {
+				if paidEvents != 1 || len(db.quote.Change) != wantChange || len(m.meltOperations) != 0 {
 					t.Fatalf("paid events=%d, persisted change=%d, retained operations=%d", paidEvents, len(db.quote.Change), len(m.meltOperations))
 				}
 				observer.RemoveWatch("existing")

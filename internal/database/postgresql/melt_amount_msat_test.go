@@ -24,7 +24,7 @@ func TestSaveAndGetMeltRequestPreservesExactAmountMsat(t *testing.T) {
 		Quote:           "mpp-exact-quote",
 		Request:         "lnbc-mpp-exact",
 		Unit:            cashu.Sat.String(),
-		State:           cashu.UNPAID,
+		State:           cashu.PENDING,
 		CheckingId:      "mpp-checking",
 		Expiry:          now + 900,
 		SeenAt:          now,
@@ -41,12 +41,12 @@ func TestSaveAndGetMeltRequestPreservesExactAmountMsat(t *testing.T) {
 	})
 	assertMeltQuoteAmounts(t, db, ctx, since, quote.Quote, 50001)
 
-	byState, err := db.GetMeltQuotesByState(cashu.UNPAID)
+	quotes, err := db.ListMeltQuotesForReconciliation(ctx)
 	if err != nil {
-		t.Fatalf("GetMeltQuotesByState: %v", err)
+		t.Fatalf("ListMeltQuotesForReconciliation: %v", err)
 	}
-	if len(byState) != 1 || byState[0].AmountMsat != 50001 {
-		t.Fatalf("GetMeltQuotesByState amount_msat mismatch: %+v", byState)
+	if len(quotes) != 1 || quotes[0].AmountMsat != 50001 {
+		t.Fatalf("ListMeltQuotesForReconciliation amount_msat mismatch: %+v", quotes)
 	}
 }
 
@@ -77,7 +77,7 @@ func TestMeltRequestAmountMsatUpperBounds(t *testing.T) {
 			if err := db.SaveMeltRequest(tx, quote); err != nil { //nolint:contextcheck // The storage API accepts a transaction, not a context.
 				t.Fatalf("SaveMeltRequest: %v", err)
 			}
-			stored, err := db.GetMeltRequestById(tx, quote.Quote) //nolint:contextcheck // The storage API accepts a transaction, not a context.
+			stored, err := db.GetMeltRequestById(ctx, tx, quote.Quote)
 			if err != nil {
 				t.Fatalf("GetMeltRequestById: %v", err)
 			}
@@ -116,7 +116,7 @@ func assertMeltQuoteAmounts(t *testing.T, db Postgresql, ctx context.Context, si
 	}
 	defer func() { _ = readTx.Rollback(ctx) }()
 
-	stored, err := db.GetMeltRequestById(readTx, quoteID) //nolint:contextcheck // The storage API accepts a transaction, not a context.
+	stored, err := db.GetMeltRequestById(ctx, readTx, quoteID)
 	if err != nil {
 		t.Fatalf("GetMeltRequestById: %v", err)
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lescuer97/nutmix/api/cashu"
+	"github.com/lescuer97/nutmix/internal/database"
 	"github.com/lescuer97/nutmix/internal/lightning"
 	"github.com/lescuer97/nutmix/internal/utils"
 	"github.com/lightningnetwork/lnd/zpay32"
@@ -109,14 +110,7 @@ func (m *Mint) createAndStoreBolt11MeltQuote(ctx context.Context, meltRequest ca
 	if err != nil {
 		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.GetTx. %w", err)
 	}
-	defer func() {
-		rollbackErr := m.MintDB.Rollback(ctx, tx)
-		if rollbackErr != nil {
-			if !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-				slog.Warn("rollback error", slog.Any("error", rollbackErr))
-			}
-		}
-	}()
+	defer m.rollbackIndependent(ctx, tx)
 
 	err = m.MintDB.SaveMeltRequest(tx, dbRequest)
 
@@ -254,7 +248,7 @@ func (m *Mint) validateBolt11MeltQuoteRequest(ctx context.Context, meltRequest c
 
 // The caller owns transitionMu and the transaction, including publication after
 // commit. Do not acquire transitionMu recursively in transaction helpers.
-func (m *Mint) settleIfInternalMelt(tx pgx.Tx, meltQuote cashu.MeltRequestDB) (cashu.MeltRequestDB, error) {
+func (m *Mint) settleIfInternalMelt(ctx context.Context, tx pgx.Tx, meltQuote cashu.MeltRequestDB) (cashu.MeltRequestDB, error) {
 	mintRequest, err := m.MintDB.GetMintRequestByRequest(tx, meltQuote.Request)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -290,9 +284,9 @@ func (m *Mint) settleIfInternalMelt(tx pgx.Tx, meltQuote cashu.MeltRequestDB) (c
 	if err != nil {
 		return meltQuote, fmt.Errorf("m.MintDB.ChangeMintRequestState(tx, mintRequest.Quote, mintRequest.State, mintRequest.Minted) %w", err)
 	}
-	err = m.MintDB.ChangeMeltRequestState(tx, meltQuote.Quote, meltQuote.State, meltQuote.Melted, meltQuote.FeePaid)
+	err = m.MintDB.ChangeMeltRequestState(ctx, tx, meltQuote.Quote, meltQuote.State, meltQuote.Melted, meltQuote.FeePaid)
 	if err != nil {
-		return meltQuote, fmt.Errorf("m.MintDB.ChangeMeltRequestState(tx, meltQuote.Quote, meltQuote.State, meltQuote.Melted, meltQuote.FeePaid) %w", err)
+		return meltQuote, fmt.Errorf("m.MintDB.ChangeMeltRequestState(ctx, tx, meltQuote.Quote, meltQuote.State, meltQuote.Melted, meltQuote.FeePaid) %w", err)
 	}
 
 	return meltQuote, nil
@@ -304,24 +298,16 @@ func (m *Mint) RefreshMeltQuoteState(ctx context.Context, quoteId string) (cashu
 	return m.refreshMeltQuoteStateForOperation(ctx, quoteId, op)
 }
 
-func (m *Mint) readMeltRefreshState(ctx context.Context, quoteId string, op *meltOperation) (cashu.MeltRequestDB, cashu.Proofs, []cashu.MeltChange, error) {
-	m.transitionMu.Lock()
-	defer m.transitionMu.Unlock()
-	op.captureLocked()
+// The caller holds transitionMu while taking the durable snapshot and observing
+// the operation fence. No transaction or lock survives into signer or LN work.
+func (m *Mint) readMeltStateLocked(ctx context.Context, quoteID string) (cashu.MeltRequestDB, cashu.Proofs, []cashu.MeltChange, error) {
 	initialTx, err := m.MintDB.GetTx(ctx)
 	if err != nil {
 		return cashu.MeltRequestDB{}, nil, nil, fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
 	}
 
-	defer func() {
-		rollbackErr := m.MintDB.Rollback(ctx, initialTx)
-		if rollbackErr != nil {
-			if !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-				slog.Warn("rollback error", slog.Any("error", rollbackErr))
-			}
-		}
-	}()
-	quote, err := m.MintDB.GetMeltRequestById(initialTx, quoteId)
+	defer m.rollbackIndependent(ctx, initialTx)
+	quote, err := m.MintDB.GetMeltRequestById(ctx, initialTx, quoteID)
 
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -329,24 +315,31 @@ func (m *Mint) readMeltRefreshState(ctx context.Context, quoteId string, op *mel
 			// lock not available -> treat as pending
 			return quote, nil, nil, cashu.ErrQuoteIsPending
 		}
-		return quote, nil, nil, fmt.Errorf("m.MintDB.GetMeltRequestById(quoteId): %w", err)
+		return quote, nil, nil, fmt.Errorf("m.MintDB.GetMeltRequestById(quoteID): %w", err)
 	}
-	pending_proofs, err := m.MintDB.GetProofsFromQuote(initialTx, quote.Quote)
+	pending_proofs, err := m.MintDB.GetProofsFromQuote(ctx, initialTx, quote.Quote)
 	if err != nil {
 		return quote, nil, nil, fmt.Errorf("m.MintDB.GetProofsFromQuote(quote.Quote). %w", err)
 	}
 	var change []cashu.MeltChange
-	if quote.State == cashu.PENDING {
-		change, err = m.MintDB.GetMeltChangeByQuote(initialTx, quote.Quote)
+	if quote.State == cashu.PENDING || quote.State == cashu.PAID {
+		change, err = m.MintDB.LoadPendingMeltChangeForUpdate(ctx, initialTx, quote.Quote)
 		if err != nil {
 			return quote, nil, nil, err
 		}
 	}
 	err = m.MintDB.Commit(ctx, initialTx)
 	if err != nil {
-		return quote, nil, nil, fmt.Errorf("m.MintDB.Commit(context.Background(), tx). %w", err)
+		return quote, nil, nil, fmt.Errorf("m.MintDB.Commit(ctx, initialTx). %w", err)
 	}
 	return quote, pending_proofs, change, nil
+}
+
+func (m *Mint) readMeltRefreshState(ctx context.Context, quoteID string, op *meltOperation) (cashu.MeltRequestDB, cashu.Proofs, []cashu.MeltChange, error) {
+	m.transitionMu.Lock()
+	defer m.transitionMu.Unlock()
+	op.captureLocked()
+	return m.readMeltStateLocked(ctx, quoteID)
 }
 
 func (m *Mint) refreshMeltQuoteStateForOperation(ctx context.Context, quoteId string, op *meltOperation) (cashu.MeltRequestDB, error) {
@@ -367,20 +360,22 @@ func (m *Mint) refreshMeltQuoteStateForOperation(ctx context.Context, quoteId st
 			return quote, fmt.Errorf("zpay32.Decode(quote.Request, m.LightningBackend.GetNetwork()). %w", err)
 		}
 
-		status, preimage, feeAmount, err := m.LightningBackend.CheckPayed(quote.Quote, invoice, quote.CheckingId)
+		if err := ctx.Err(); err != nil {
+			return quote, err
+		}
+		status, preimage, feeAmount, err := m.LightningBackend.CheckPayed(ctx, quote.Quote, invoice, quote.CheckingId)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return quote, ctxErr
+		}
 		if err != nil {
 			return quote, fmt.Errorf("m.LightningBackend.CheckPayed(quote.Quote). %w", err)
 		}
 		if status != lightning.SETTLED && status != lightning.FAILED {
 			return quote, nil
 		}
-		initialQuote := quote
-		var recoverySigs []cashu.RecoverSigDB
 		if status == lightning.SETTLED {
-			quote, recoverySigs, err = m.prepareMeltRefreshSettlement(quote, pending_proofs, changeMessages, preimage, feeAmount)
-			if err != nil {
-				return quote, err
-			}
+			settled, _, err := m.settlePaidMelt(ctx, op, quote, preimage, pending_proofs, changeMessages, nil, feeAmount)
+			return settled, err
 		}
 		m.transitionMu.Lock()
 		defer m.transitionMu.Unlock()
@@ -388,23 +383,23 @@ func (m *Mint) refreshMeltQuoteStateForOperation(ctx context.Context, quoteId st
 		if err != nil {
 			return quote, fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
 		}
-		defer func() { _ = m.MintDB.Rollback(ctx, resultTx) }()
-		current, err := m.MintDB.GetMeltRequestById(resultTx, quoteId)
+		defer m.rollbackIndependent(ctx, resultTx)
+		current, err := m.MintDB.GetMeltRequestById(ctx, resultTx, quoteId)
 		if err != nil {
-			return quote, fmt.Errorf("m.MintDB.GetMeltRequestById(resultTx, quoteId). %w", err)
+			return quote, fmt.Errorf("m.MintDB.GetMeltRequestById(ctx, resultTx, quoteId). %w", err)
 		}
-		if !op.currentLocked() || current.State != cashu.PENDING || !sameMeltReservationDetails(current, initialQuote) {
+		if !op.currentLocked() || current.State != cashu.PENDING || !sameMeltReservationDetails(current, quote) {
 			return current, nil
 		}
-		currentProofs, err := m.MintDB.GetProofsFromQuote(resultTx, quote.Quote)
+		currentProofs, err := m.MintDB.GetProofsFromQuote(ctx, resultTx, quote.Quote)
 		if err != nil {
-			return quote, fmt.Errorf("m.MintDB.GetProofsFromQuote(resultTx, quote.Quote). %w", err)
+			return quote, fmt.Errorf("m.MintDB.GetProofsFromQuote(ctx, resultTx, quote.Quote). %w", err)
 		}
 		if !sameProofYs(pending_proofs, currentProofs) {
 			return current, nil
 		}
 		pending_proofs = currentProofs
-		currentChange, err := m.MintDB.GetMeltChangeByQuote(resultTx, quoteId)
+		currentChange, err := m.MintDB.LoadPendingMeltChangeForUpdate(ctx, resultTx, quoteId)
 		if err != nil {
 			return current, err
 		}
@@ -412,54 +407,24 @@ func (m *Mint) refreshMeltQuoteStateForOperation(ctx context.Context, quoteId st
 			return current, nil
 		}
 
-		if status == lightning.SETTLED {
-			settleTx := resultTx
-			if err := m.MintDB.FinalizeMeltChange(settleTx, quote.Quote, recoverySigs); err != nil {
-				return quote, fmt.Errorf("finalize melt change: %w", err)
-			}
-
-			err = m.MintDB.SetProofsState(settleTx, pending_proofs, cashu.PROOF_SPENT)
-			if err != nil {
-				return quote, fmt.Errorf("m.MintDB.SetProofsState(settleTx, pending_proofs, cashu.PROOF_SPENT) %w", err)
-			}
-
-			err = m.MintDB.ChangeMeltRequestState(settleTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid)
-			if err != nil {
-				return quote, fmt.Errorf("m.MintDB.ChangeMeltRequestState(quote.Quote, quote.State, quote.Melted, quote.PaidFee) %w", err)
-			}
-
-			err = m.MintDB.AddPreimageMeltRequest(settleTx, quote.Quote, quote.PaymentPreimage)
-			if err != nil {
-				return quote, fmt.Errorf("m.MintDB.AddPreimageMeltRequest(tx, quote.Quote, quote.PaymentPreimage) %w", err)
-			}
-			err = m.MintDB.Commit(ctx, settleTx)
-			if err != nil {
-				return quote, fmt.Errorf("m.MintDB.Commit(ctx, settleTx). %w", err)
-			}
-			pending_proofs.SetProofsState(cashu.PROOF_SPENT)
-			if m.Observer != nil {
-				m.Observer.SendProofsEvent(pending_proofs)
-				m.Observer.SendMeltEvent(quote)
-			}
-		}
 		if status == lightning.FAILED {
 			quote = current
 			quote.State = cashu.UNPAID
 			failedLnTx := resultTx
 
-			err = m.MintDB.ChangeMeltRequestState(failedLnTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid)
+			err = m.MintDB.ChangeMeltRequestState(ctx, failedLnTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid)
 			if err != nil {
-				return quote, fmt.Errorf("m.MintDB.ChangeMeltRequestState(failedLnTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid) %w", err)
+				return quote, fmt.Errorf("m.MintDB.ChangeMeltRequestState(ctx, failedLnTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid) %w", err)
 			}
 
-			err = m.MintDB.DeleteChangeByQuote(failedLnTx, quote.Quote)
+			err = m.MintDB.ReleasePendingMeltChangeOutputs(ctx, failedLnTx, quote.Quote)
 			if err != nil {
-				return quote, fmt.Errorf("m.MintDB.DeleteChangeByQuote(failedLnTx, quote.Quote) %w", err)
+				return quote, fmt.Errorf("m.MintDB.ReleasePendingMeltChangeOutputs(ctx, failedLnTx, quote.Quote) %w", err)
 			}
 			if len(pending_proofs) > 0 {
-				err = m.MintDB.DeleteProofs(failedLnTx, pending_proofs)
+				err = m.MintDB.DeleteProofs(ctx, failedLnTx, pending_proofs)
 				if err != nil {
-					return quote, fmt.Errorf("m.MintDB.DeleteProofs(failedLnTx, pending_proofs). %w", err)
+					return quote, fmt.Errorf("m.MintDB.DeleteProofs(ctx, failedLnTx, pending_proofs). %w", err)
 				}
 			}
 
@@ -474,19 +439,28 @@ func (m *Mint) refreshMeltQuoteStateForOperation(ctx context.Context, quoteId st
 			}
 		}
 	}
+	if quote.State == cashu.PAID && quote.Melted {
+		settled, _, settleErr := m.settlePaidMelt(ctx, op, quote, quote.PaymentPreimage, pending_proofs, changeMessages, nil, cashu.NewAmount(cashu.Sat, 0))
+		if settleErr != nil {
+			return quote, settleErr
+		}
+		return settled, nil
+	}
 
 	return quote, nil
 }
 
-func (m *Mint) ReconcilePendingMeltQuotes() error {
-	quotes, err := m.MintDB.GetMeltQuotesByState(cashu.PENDING)
+func (m *Mint) ReconcilePendingMeltQuotes(ctx context.Context) error {
+	quotes, err := m.MintDB.ListMeltQuotesForReconciliation(ctx)
 	if err != nil {
-		return fmt.Errorf("m.MintDB.GetMeltQuotesByState(cashu.PENDING). %w", err)
+		return fmt.Errorf("m.MintDB.ListMeltQuotesForReconciliation(). %w", err)
 	}
 
 	for _, quote := range quotes {
 		slog.Info("Attempting to solve pending quote for", slog.Any("quote", quote))
-		quote, err := m.RefreshMeltQuoteState(context.Background(), quote.Quote)
+		quoteCtx, cancel := context.WithTimeout(ctx, meltReconciliationQuoteTimeout)
+		quote, err := m.RefreshMeltQuoteState(quoteCtx, quote.Quote)
+		cancel()
 		if err != nil {
 			if errors.Is(err, lightning.ErrLNBackendEndOfLife) {
 				slog.Error("pending melt quotes cannot be reconciled until the end-of-life lightning backend is replaced", slog.String("quote", quote.Quote), slog.Any("error", err))
@@ -618,15 +592,10 @@ func (m *Mint) reserveMeltInputsForOperation(ctx context.Context, meltRequest ca
 	if err != nil {
 		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
 	}
-	defer func() {
-		rollbackErr := m.MintDB.Rollback(ctx, sizeCheckTx)
-		if rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-			slog.Warn("rollback error", slog.Any("error", rollbackErr))
-		}
-	}()
-	quote, err := m.MintDB.GetMeltRequestById(sizeCheckTx, meltRequest.Quote)
+	defer m.rollbackIndependent(ctx, sizeCheckTx)
+	quote, err := m.MintDB.GetMeltRequestById(ctx, sizeCheckTx, meltRequest.Quote)
 	if err != nil {
-		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.GetMeltRequestById(preparationTx, meltRequest.Quote): %w", err)
+		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.GetMeltRequestById(ctx, preparationTx, meltRequest.Quote): %w", err)
 	}
 	if quote.State == cashu.PENDING {
 		slog.Warn("Quote is pending")
@@ -641,34 +610,34 @@ func (m *Mint) reserveMeltInputsForOperation(ctx context.Context, meltRequest ca
 		return cashu.MeltRequestDB{}, cashu.ErrQuoteExpired
 	}
 
-	proofs, err := m.validateProofsUnspent(sizeCheckTx, meltRequest.Inputs)
+	proofs, err := m.validateProofsUnspent(ctx, sizeCheckTx, meltRequest.Inputs)
 	if err != nil {
 		return cashu.MeltRequestDB{}, fmt.Errorf("m.validateProofsUnspent(sizeCheckTx, request.Inputs). %w", err)
 	}
 
-	err = m.ValidateOutputsNotSpent(sizeCheckTx, meltRequest.Outputs)
+	err = m.ValidateOutputsNotSpent(ctx, sizeCheckTx, meltRequest.Outputs)
 	if err != nil {
 		return cashu.MeltRequestDB{}, fmt.Errorf("m.ValidateOutputsNotSpent(sizeCheckTx, request.Outputs). %w", err)
 	}
 
 	proofs.SetPendingAndQuoteRef(quote.Quote)
-	err = m.MintDB.SaveProof(sizeCheckTx, proofs)
+	err = m.MintDB.SaveProof(ctx, sizeCheckTx, proofs)
 	if err != nil {
 		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.SaveProof(sizeCheckTx, proofs). %w", err)
 	}
 
 	quote.State = cashu.PENDING
-	err = m.MintDB.ChangeMeltRequestState(sizeCheckTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid)
+	err = m.MintDB.ChangeMeltRequestState(ctx, sizeCheckTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid)
 	if err != nil {
-		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.ChangeMeltRequestState(preparationTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid) %w", err)
+		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.ChangeMeltRequestState(ctx, preparationTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid) %w", err)
 	}
 
-	err = m.MintDB.SaveMeltChange(sizeCheckTx, meltRequest.Outputs, quote.Quote)
+	err = m.MintDB.ReserveMeltChangeOutputs(ctx, sizeCheckTx, meltRequest.Outputs, quote.Quote)
 	if err != nil {
-		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.SaveMeltChange(setUpTx, meltRequest.Outputs, quote.Quote) %w", err)
+		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.ReserveMeltChangeOutputs(setUpTx, meltRequest.Outputs, quote.Quote) %w", err)
 	}
 
-	quote, err = m.settleIfInternalMelt(sizeCheckTx, quote)
+	quote, err = m.settleIfInternalMelt(ctx, sizeCheckTx, quote)
 	if err != nil {
 		return cashu.MeltRequestDB{}, fmt.Errorf("m.settleIfInternalMelt(ctx, preparationTx, quote). %w", err)
 	}
@@ -749,7 +718,7 @@ func (m *Mint) attemptMeltPaymentForOperation(ctx context.Context, meltRequest c
 			}
 
 			// if exception of lightning payment says fail do a payment status recheck.
-			status, _, fee_paid, err := m.LightningBackend.CheckPayed(quote.Quote, invoice, quote.CheckingId)
+			status, _, fee_paid, err := m.LightningBackend.CheckPayed(ctx, quote.Quote, invoice, quote.CheckingId)
 
 			// if error on checking payement we will save as pending and returns status
 			if err != nil {
@@ -769,24 +738,17 @@ func (m *Mint) attemptMeltPaymentForOperation(ctx context.Context, meltRequest c
 			if err != nil {
 				return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("mint.MintDB.GetTx(ctx): %w", err)
 			}
-			defer func() {
-				rollbackErr := m.MintDB.Rollback(ctx, lnStatusTx)
-				if rollbackErr != nil {
-					if !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-						slog.Warn("rollback error", slog.Any("error", rollbackErr))
-					}
-				}
-			}()
-			current, err := m.MintDB.GetMeltRequestById(lnStatusTx, quote.Quote)
+			defer m.rollbackIndependent(ctx, lnStatusTx)
+			current, err := m.MintDB.GetMeltRequestById(ctx, lnStatusTx, quote.Quote)
 			if err != nil {
-				return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.GetMeltRequestById(lnStatusTx, quote.Quote): %w", err)
+				return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.GetMeltRequestById(ctx, lnStatusTx, quote.Quote): %w", err)
 			}
 			if !op.currentLocked() || current.State != cashu.PENDING || current.CheckingId != quote.CheckingId {
 				return current, cashu.NewAmount(unit, current.FeePaid), nil
 			}
-			currentProofs, err := m.MintDB.GetProofsFromQuote(lnStatusTx, quote.Quote)
+			currentProofs, err := m.MintDB.GetProofsFromQuote(ctx, lnStatusTx, quote.Quote)
 			if err != nil {
-				return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.GetProofsFromQuote(lnStatusTx, quote.Quote): %w", err)
+				return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.GetProofsFromQuote(ctx, lnStatusTx, quote.Quote): %w", err)
 			}
 			if !sameProofYs(meltRequest.Inputs, currentProofs) {
 				return current, cashu.NewAmount(unit, current.FeePaid), nil
@@ -799,25 +761,25 @@ func (m *Mint) attemptMeltPaymentForOperation(ctx context.Context, meltRequest c
 			case lightning.PENDING, lightning.SETTLED, lightning.UNKNOWN:
 				quote.State = cashu.PENDING
 				// change melt request state
-				err = m.MintDB.ChangeMeltRequestState(lnStatusTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid)
+				err = m.MintDB.ChangeMeltRequestState(ctx, lnStatusTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid)
 				if err != nil {
-					return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.ChangeMeltRequestState(lnStatusTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid): %w", err)
+					return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.ChangeMeltRequestState(ctx, lnStatusTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid): %w", err)
 				}
 
 			// finish failure and release the proofs
 			case lightning.FAILED:
 				quote.State = cashu.UNPAID
-				errDb := m.MintDB.ChangeMeltRequestState(lnStatusTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid)
+				errDb := m.MintDB.ChangeMeltRequestState(ctx, lnStatusTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid)
 				if errDb != nil {
-					return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.ChangeMeltRequestState(lnStatusTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid) %w", err)
+					return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.ChangeMeltRequestState(ctx, lnStatusTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid) %w", err)
 				}
-				errDb = m.MintDB.DeleteProofs(lnStatusTx, currentProofs)
+				errDb = m.MintDB.DeleteProofs(ctx, lnStatusTx, currentProofs)
 				if errDb != nil {
-					return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.DeleteProofs(lnStatusTx, meltRequest.Inputs) %w", err)
+					return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.DeleteProofs(ctx, lnStatusTx, meltRequest.Inputs) %w", err)
 				}
-				errDb = m.MintDB.DeleteChangeByQuote(lnStatusTx, quote.Quote)
+				errDb = m.MintDB.ReleasePendingMeltChangeOutputs(ctx, lnStatusTx, quote.Quote)
 				if errDb != nil {
-					return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.DeleteChangeByQuote(lnStatusTx, quote.Quote) %w", err)
+					return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.ReleasePendingMeltChangeOutputs(ctx, lnStatusTx, quote.Quote) %w", err)
 				}
 			}
 			err = m.MintDB.Commit(ctx, lnStatusTx)
@@ -856,15 +818,15 @@ func (m *Mint) updateMeltCheckingID(ctx context.Context, quote cashu.MeltRequest
 	if err != nil {
 		return quote, false, err
 	}
-	defer func() { _ = m.MintDB.Rollback(ctx, tx) }()
-	current, err := m.MintDB.GetMeltRequestById(tx, quote.Quote)
+	defer m.rollbackIndependent(ctx, tx)
+	current, err := m.MintDB.GetMeltRequestById(ctx, tx, quote.Quote)
 	if err != nil {
 		return quote, false, err
 	}
 	if !op.currentLocked() || current.State != cashu.PENDING || current.CheckingId != quote.CheckingId {
 		return current, false, nil
 	}
-	proofs, err := m.MintDB.GetProofsFromQuote(tx, quote.Quote)
+	proofs, err := m.MintDB.GetProofsFromQuote(ctx, tx, quote.Quote)
 	if err != nil {
 		return quote, false, err
 	}
@@ -872,7 +834,7 @@ func (m *Mint) updateMeltCheckingID(ctx context.Context, quote cashu.MeltRequest
 		return current, false, nil
 	}
 	current.CheckingId = checkingID
-	if err := m.MintDB.ChangeCheckingId(tx, quote.Quote, checkingID); err != nil {
+	if err := m.MintDB.ChangeCheckingId(ctx, tx, quote.Quote, checkingID); err != nil {
 		return quote, false, err
 	}
 	if err := m.MintDB.Commit(ctx, tx); err != nil {
@@ -881,186 +843,28 @@ func (m *Mint) updateMeltCheckingID(ctx context.Context, quote cashu.MeltRequest
 	return current, true, nil
 }
 
-func (m *Mint) finalizePaidBolt11Melt(ctx context.Context, meltData bolt11MeltData, meltRequest cashu.PostMeltBolt11Request, quote cashu.MeltRequestDB, paidLightningFeeSat cashu.Amount) (cashu.MeltRequestDB, cashu.PostMeltQuoteBolt11Response, cashu.Proofs, error) { //nolint:unparam // Test entrypoint mirrors the operation-aware production helper.
-	op := m.beginMeltOperation(quote.Quote)
-	defer m.endMeltOperation(op)
-	return m.finalizeMeltForOperation(ctx, meltData, meltRequest, quote, paidLightningFeeSat, op)
-}
-
-func (m *Mint) finalizeMeltForOperation(ctx context.Context, meltData bolt11MeltData, meltRequest cashu.PostMeltBolt11Request, quote cashu.MeltRequestDB, paidLightningFeeSat cashu.Amount, op *meltOperation) (cashu.MeltRequestDB, cashu.PostMeltQuoteBolt11Response, cashu.Proofs, error) {
-	// Pin the durable inputs and ordered blanks without holding a transaction
-	// or the transition lock across a remote signer call.
+func (m *Mint) finalizeMeltForOperation(ctx context.Context, meltData bolt11MeltData, meltRequest cashu.PostMeltBolt11Request, observed cashu.MeltRequestDB, lightningFee cashu.Amount, op *meltOperation) (cashu.MeltRequestDB, cashu.PostMeltQuoteBolt11Response, cashu.Proofs, error) {
 	m.transitionMu.Lock()
-	initial, err := func() (meltFinalizationState, error) {
-		defer m.transitionMu.Unlock()
-		tx, err := m.MintDB.GetTx(ctx)
-		if err != nil {
-			return meltFinalizationState{}, err
-		}
-		defer func() { _ = m.MintDB.Rollback(ctx, tx) }()
-		return m.readMeltFinalization(tx, op, meltRequest.Inputs, quote, meltData.Unit)
-	}()
-	if err != nil || initial.done {
-		return initial.quote, initial.quote.GetPostMeltQuoteResponse(), initial.proofs, err
-	}
-	if initial.quote.State == cashu.PAID {
-		quote = initial.quote
-		paidLightningFeeSat = cashu.NewAmount(meltData.Unit, quote.FeePaid)
-	}
-	if err := paidLightningFeeSat.To(meltData.Unit); err != nil {
-		return quote, cashu.PostMeltQuoteBolt11Response{}, nil, err
-	}
-	if err := meltData.Fee.To(meltData.Unit); err != nil {
-		return quote, cashu.PostMeltQuoteBolt11Response{}, nil, err
-	}
-	if quote.Amount > math.MaxUint64-paidLightningFeeSat.Amount || quote.Amount+paidLightningFeeSat.Amount > math.MaxUint64-meltData.Fee.Amount {
-		return quote, cashu.PostMeltQuoteBolt11Response{}, nil, cashu.ErrAmountOverflow
-	}
-	total := quote.Amount + paidLightningFeeSat.Amount + meltData.Fee.Amount
-	amount, err := initial.proofs.Amount()
+	active := op.currentLocked()
+	quote, proofs, blanks, err := m.readMeltStateLocked(ctx, observed.Quote)
+	m.transitionMu.Unlock()
 	if err != nil {
-		return quote, cashu.PostMeltQuoteBolt11Response{}, nil, err
+		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, err
 	}
-	var refund uint64
-	if amount > total {
-		refund = amount - total
+	if !active || quote.CheckingId != observed.CheckingId {
+		return quote, quote.GetPostMeltQuoteResponse(), nil, nil
 	}
-	outputs := make([]cashu.BlindedMessage, len(initial.change))
-	for i, blank := range initial.change {
-		outputs[i] = cashu.BlindedMessage{B_: blank.B_, Id: blank.Id, Amount: 0, Witness: ""}
+	if !sameMeltReservationDetails(quote, observed) || quote.Unit != meltData.Unit.String() {
+		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, database.ErrMeltSettlementState
 	}
-	change, recovery, err := m.GetChangeOutput(outputs, refund, quote.Unit)
-	if err != nil {
-		return quote, cashu.PostMeltQuoteBolt11Response{}, nil, err
+	if _, err := database.ValidateMeltSettlementInputs(quote.Quote, meltRequest.Inputs, proofs); err != nil {
+		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, err
 	}
-
-	m.transitionMu.Lock()
-	defer m.transitionMu.Unlock()
-	paidLnxTx, err := m.MintDB.GetTx(ctx)
-	if err != nil {
-		return quote, cashu.PostMeltQuoteBolt11Response{}, nil, err
+	if !sameProofYs(meltRequest.Inputs, proofs) {
+		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, database.ErrMeltSettlementState
 	}
-	defer func() { _ = m.MintDB.Rollback(ctx, paidLnxTx) }()
-	current, err := m.readMeltFinalization(paidLnxTx, op, meltRequest.Inputs, quote, meltData.Unit)
-	if err != nil || current.done {
-		return current.quote, current.quote.GetPostMeltQuoteResponse(), current.proofs, err
-	}
-	if !sameMeltSettlement(initial.quote, current.quote) || !sameOrderedMeltChange(initial.change, current.change) {
-		return current.quote, current.quote.GetPostMeltQuoteResponse(), nil, cashu.ErrQuoteIsPending
-	}
-	if err := m.MintDB.FinalizeMeltChange(paidLnxTx, quote.Quote, recovery); err != nil {
-		return quote, cashu.PostMeltQuoteBolt11Response{}, nil, err
-	}
-	quote.Change = change
-	response := quote.GetPostMeltQuoteResponse()
-	proofs := current.proofs
-	err = m.MintDB.ChangeMeltRequestState(paidLnxTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid)
-	if err != nil {
-		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, fmt.Errorf("m.MintDB.ChangeMeltRequestState(paidLnxTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid) %w", err)
-	}
-
-	err = m.MintDB.AddPreimageMeltRequest(paidLnxTx, quote.Quote, quote.PaymentPreimage)
-	if err != nil {
-		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, fmt.Errorf("m.MintDB.AddPreimageMeltRequest(paidLnxTx, quote.Quote, quote.PaymentPreimage) %w", err)
-	}
-
-	proofs.SetProofsState(cashu.PROOF_SPENT)
-	err = m.MintDB.SetProofsState(paidLnxTx, proofs, cashu.PROOF_SPENT)
-	if err != nil {
-		slog.Error("Proofs", slog.Any("proofs", meltRequest.Inputs))
-		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, fmt.Errorf("m.MintDB.SetProofsState(tx, meltRequest.Inputs, cashu.PROOF_SPENT) %w", err)
-	}
-
-	err = m.MintDB.Commit(ctx, paidLnxTx)
-	if err != nil {
-		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, fmt.Errorf("m.MintDB.Commit(ctx, paidLnxTx). %w", err)
-	}
-	if m.Observer != nil {
-		m.Observer.SendProofsEvent(proofs)
-		m.Observer.SendMeltEvent(quote)
-	}
-	return quote, response, proofs, nil
-}
-
-type meltFinalizationState struct {
-	quote  cashu.MeltRequestDB
-	proofs cashu.Proofs
-	change []cashu.MeltChange
-	done   bool
-}
-
-// Called with transitionMu held and the quote locked by tx.
-func (m *Mint) readMeltFinalization(tx pgx.Tx, op *meltOperation, inputs cashu.Proofs, quote cashu.MeltRequestDB, unit cashu.Unit) (state meltFinalizationState, err error) {
-	state.quote, err = m.MintDB.GetMeltRequestById(tx, quote.Quote)
-	if err != nil {
-		return state, err
-	}
-	current := state.quote
-	if !op.currentLocked() || current.CheckingId != quote.CheckingId {
-		state.done = true
-		return state, nil
-	}
-	proofs, err := m.MintDB.GetProofsFromQuote(tx, quote.Quote)
-	if err != nil {
-		return state, err
-	}
-	spent, err := validateMeltFinalizationProofs(quote.Quote, inputs, proofs)
-	if err != nil || !sameProofYs(inputs, proofs) {
-		return state, errMeltFinalizationState
-	}
-	state.change, err = m.MintDB.GetMeltChangeByQuote(tx, quote.Quote)
-	if err != nil {
-		return state, err
-	}
-	if spent {
-		if current.State != cashu.PAID || !current.Melted || len(state.change) != 0 {
-			return state, errMeltFinalizationState
-		}
-		state.done, state.proofs = true, proofs
-		return state, nil
-	}
-	if (current.State != cashu.PENDING && (current.State != cashu.PAID || !current.Melted)) || len(current.Change) != 0 || current.Unit != unit.String() || !sameMeltReservationDetails(current, quote) {
-		return state, errMeltFinalizationState
-	}
-	state.proofs = proofs
-	return state, nil
-}
-
-var errMeltFinalizationState = errors.New("inconsistent melt finalization state")
-
-// Match the durable quote-owned input set, not just the cached quote state.
-// PAID with pending proofs is internal preparation; PAID with spent proofs is
-// complete. Mixed states or a replaced input set must never issue a refund.
-func validateMeltFinalizationProofs(quote string, requested, stored cashu.Proofs) (bool, error) {
-	if len(requested) == 0 || len(requested) != len(stored) {
-		return false, errMeltFinalizationState
-	}
-	expected := make(map[string]cashu.Proof, len(requested))
-	for _, proof := range requested {
-		if _, duplicate := expected[proof.Secret]; duplicate {
-			return false, errMeltFinalizationState
-		}
-		expected[proof.Secret] = proof
-	}
-	spent := 0
-	for _, proof := range stored {
-		original, ok := expected[proof.Secret]
-		if !ok || proof.Quote == nil || *proof.Quote != quote || original.Id != proof.Id || original.Amount != proof.Amount {
-			return false, errMeltFinalizationState
-		}
-		delete(expected, proof.Secret)
-		switch proof.State {
-		case cashu.PROOF_SPENT:
-			spent++
-		case cashu.PROOF_PENDING:
-		default:
-			return false, errMeltFinalizationState
-		}
-	}
-	if spent != 0 && spent != len(stored) {
-		return false, errMeltFinalizationState
-	}
-	return spent == len(stored), nil
+	settled, spent, err := m.settlePaidMelt(ctx, op, quote, observed.PaymentPreimage, proofs, blanks, &meltData.Fee, lightningFee)
+	return settled, settled.GetPostMeltQuoteResponse(), spent, err
 }
 
 func sameOrderedMeltChange(left, right []cashu.MeltChange) bool {
@@ -1120,7 +924,7 @@ func (m *Mint) bolt11Melt(ctx context.Context, meltRequest cashu.PostMeltBolt11R
 	if quote.State == cashu.PAID {
 		quote, response, _, err := m.finalizeMeltForOperation(ctx, meltRequestData, meltRequest, quote, lnFee, op)
 		if err != nil {
-			return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, fmt.Errorf("m.finalizePaidBolt11Melt(ctx, meltRequestData, meltRequest, quote, lnFee): %w", err)
+			return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, fmt.Errorf("m.finalizeMeltForOperation(ctx, meltRequestData, meltRequest, quote, lnFee): %w", err)
 		}
 
 		return quote, response, nil

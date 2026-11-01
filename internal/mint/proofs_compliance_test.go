@@ -19,7 +19,7 @@ type checkProofStateDB struct {
 func (db *checkProofStateDB) GetTx(context.Context) (pgx.Tx, error)  { return nil, nil }
 func (db *checkProofStateDB) Rollback(context.Context, pgx.Tx) error { return nil }
 func (db *checkProofStateDB) Commit(context.Context, pgx.Tx) error   { return nil }
-func (db *checkProofStateDB) GetProofsFromSecretCurve(_ pgx.Tx, ys []cashu.WrappedPublicKey) (cashu.Proofs, error) {
+func (db *checkProofStateDB) GetProofsFromSecretCurve(_ context.Context, _ pgx.Tx, ys []cashu.WrappedPublicKey) (cashu.Proofs, error) {
 	db.gotYs = ys
 	return db.proofs, nil
 }

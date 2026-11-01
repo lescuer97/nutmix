@@ -1,5 +1,5 @@
 -- +goose Up
--- Also upgrade databases that already applied the reviewed migration 42:
+-- Also upgrade databases that already applied the reviewed blind-message migration 43:
 -- CREATE OR REPLACE preserves the trigger bindings while adding error metadata.
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION protect_signed_blind_message() RETURNS trigger LANGUAGE plpgsql AS $$

@@ -16,6 +16,10 @@ import (
 func TestOutputAvailabilityErrorsAcrossReservationPaths(t *testing.T) {
 	for _, signed := range []bool{false, true} {
 		for _, path := range []string{"mint", "melt", "swap availability"} {
+			// The signed mint case also verifies persisted quote state in TestReserveMintQuoteKeepsPaidWhenOutputAlreadySigned.
+			if signed && path == "mint" {
+				continue
+			}
 			name := path + " pending"
 			want, code := cashu.ErrOutputPending, cashu.OUTPUTS_PENDING
 			if signed {
@@ -30,7 +34,7 @@ func TestOutputAvailabilityErrorsAcrossReservationPaths(t *testing.T) {
 				}
 				if signed {
 					db.RecoverSigDB = []cashu.RecoverSigDB{{B_: key, C_: key, Id: "keyset", Amount: 1}}
-				} else if err := db.SaveMeltChange(nil, outputs, "owner"); err != nil {
+				} else if err := db.ReserveMeltChangeOutputs(context.Background(), nil, outputs, "owner"); err != nil {
 					t.Fatal(err)
 				}
 				mint := &Mint{MintDB: db}
@@ -43,7 +47,7 @@ func TestOutputAvailabilityErrorsAcrossReservationPaths(t *testing.T) {
 						Quote: "melt", Outputs: outputs, Inputs: cashu.Proofs{{Secret: "unspent", Id: "keyset", Amount: 1}},
 					})
 				case "swap availability":
-					err = mint.ValidateOutputsNotSpent(nil, outputs)
+					err = mint.ValidateOutputsNotSpent(context.Background(), nil, outputs)
 				}
 				if !errors.Is(err, want) || errors.Is(err, cashu.ErrQuoteIsPending) {
 					t.Fatalf("wrong availability error: %v", err)

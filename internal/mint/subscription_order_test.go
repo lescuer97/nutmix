@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lescuer97/nutmix/api/cashu"
+	"github.com/lescuer97/nutmix/internal/lightning"
 )
 
 type snapshotBarrierDB struct {
@@ -43,17 +44,19 @@ func (db *snapshotBarrierDB) GetMintRequestById(tx pgx.Tx, id string) (cashu.Min
 	return quote, err
 }
 
-func (db *snapshotBarrierDB) GetMeltRequestById(tx pgx.Tx, id string) (cashu.MeltRequestDB, error) {
-	quote, err := db.meltEventDB.GetMeltRequestById(tx, id)
-	quote.Quote = id
+func (db *snapshotBarrierDB) GetMeltRequestById(ctx context.Context, tx pgx.Tx, id string) (cashu.MeltRequestDB, error) {
+	quote, err := db.meltEventDB.GetMeltRequestById(ctx, tx, id)
+	if id != quote.Quote {
+		quote = newMeltEventQuote(id, cashu.UNPAID)
+	}
 	if err == nil {
 		err = db.barrier(cashu.Bolt11MeltQuote)
 	}
 	return quote, err
 }
 
-func (db *snapshotBarrierDB) GetProofsFromSecretCurve(tx pgx.Tx, ys []cashu.WrappedPublicKey) (cashu.Proofs, error) {
-	proofs, err := db.meltEventDB.GetProofsFromSecretCurve(tx, ys)
+func (db *snapshotBarrierDB) GetProofsFromSecretCurve(ctx context.Context, tx pgx.Tx, ys []cashu.WrappedPublicKey) (cashu.Proofs, error) {
+	proofs, err := db.meltEventDB.GetProofsFromSecretCurve(ctx, tx, ys)
 	if err == nil {
 		err = db.barrier(cashu.ProofStateWs)
 	}
@@ -67,14 +70,13 @@ func TestSubscriptionSnapshotOrdersConcurrentWriter(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				quote := newMintPaidEventMintQuote("snapshot-mint", cashu.PAID)
 				db := &snapshotBarrierDB{mintPaidEventDB: newMintPaidEventDB(quote), kind: kind, read: make(chan struct{}), release: make(chan struct{}), reads: 0, atRead: 0, fail: false}
-				db.quote = newMeltEventQuote("snapshot-melt", cashu.PAID)
-				db.quote.Melted = true
+				db.quote = newMeltEventQuote("snapshot-melt", cashu.PENDING)
 				proof := newMeltEventProof(t)
 				proofs := cashu.Proofs{proof}
 				proofs.SetPendingAndQuoteRef(db.quote.Quote)
 				db.proofs[proof.Y.ToHex()] = proofs[0]
 				observer := newObserverForTest()
-				m := newEventMint(db, newMeltEventSuccessBackend(), &observer)
+				m := newEventMint(db, reviewBackend{meltEventBackend: newMeltEventSuccessBackend(), check: func() lightning.PaymentStatus { return lightning.PENDING }}, &observer)
 				m.Signer = &swapEventSigner{} //nolint:exhaustruct // Output-free signing needs no keysets.
 				filters := []string{quote.Quote, "second-mint"}
 				switch kind {
@@ -93,9 +95,11 @@ func TestSubscriptionSnapshotOrdersConcurrentWriter(t *testing.T) {
 						return issueEmptyMintQuote(context.Background(), m, quote.Quote)
 					default:
 						paid := db.quote
-						paid.PaymentPreimage = "completed"
+						paid.State, paid.Melted, paid.PaymentPreimage = cashu.PAID, true, "completed"
 						data := bolt11MeltData{Unit: cashu.Sat, Fee: cashu.NewAmount(cashu.Sat, 0), AmountProofs: cashu.NewAmount(cashu.Sat, meltEventAmount)}
-						_, _, _, err := m.finalizePaidBolt11Melt(context.Background(), data, cashu.PostMeltBolt11Request{Quote: paid.Quote, Inputs: proofs, Outputs: nil}, paid, cashu.NewAmount(cashu.Sat, 0))
+						op := m.beginMeltOperation(paid.Quote)
+						_, _, _, err := m.finalizeMeltForOperation(context.Background(), data, cashu.PostMeltBolt11Request{Quote: paid.Quote, Inputs: proofs, Outputs: nil}, paid, cashu.NewAmount(cashu.Sat, 0), op)
+						m.endMeltOperation(op)
 						return err
 					}
 				}

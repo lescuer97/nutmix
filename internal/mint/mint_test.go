@@ -44,37 +44,41 @@ func TestSetUpMintLoadsLegacyStrikeAsTombstone(t *testing.T) {
 	}
 }
 
-func SetupMintWithLightningMockPostgres(t *testing.T) *Mint {
-	const posgrespassword = "password"
-	const postgresuser = "user"
-	ctx := context.Background()
-
-	postgresContainer, err := postgres.Run(ctx, "postgres:16.2",
+func setupMintPostgresDB(t *testing.T, ctx context.Context) pq.Postgresql {
+	t.Helper()
+	container, err := postgres.Run(ctx, "postgres:16.2",
 		postgres.WithDatabase("postgres"),
-		postgres.WithUsername(postgresuser),
-		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(30*time.Second)),
+		postgres.WithUsername("user"),
+		postgres.WithPassword("password"),
+		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(30*time.Second)),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	t.Setenv("MINT_PRIVATE_KEY", MintPrivateKey)
-	connUri, err := postgresContainer.ConnectionString(ctx)
-
+	t.Cleanup(func() {
+		if err := container.Terminate(ctx); err != nil {
+			t.Errorf("terminate postgres container: %v", err)
+		}
+	})
+	uri, err := container.ConnectionString(ctx)
 	if err != nil {
-		t.Fatal(fmt.Errorf("failed to get connection string: %w", err))
+		t.Fatal(fmt.Errorf("postgres connection string: %w", err))
 	}
-	t.Setenv("DATABASE_URL", connUri)
-
+	t.Setenv("DATABASE_URL", uri)
 	db, err := pq.DatabaseSetup(ctx, "../../migrations/")
 	if err != nil {
-		t.Fatal("Error conecting to db", err)
+		t.Fatal(fmt.Errorf("setup postgres database: %w", err))
 	}
+	t.Cleanup(db.Close)
 
+	return db
+}
+
+func SetupMintWithLightningMockPostgres(t *testing.T) *Mint {
+	t.Helper()
+	ctx := context.Background()
+	t.Setenv("MINT_PRIVATE_KEY", MintPrivateKey)
+	db := setupMintPostgresDB(t, ctx)
 	signer, err := localsigner.SetupLocalSigner(db)
 	if err != nil {
 		t.Fatalf("localsigner.SetupLocalSigner(db): %v", err)
@@ -187,9 +191,9 @@ func SetupDataOnDB(mint *Mint) error {
 		return fmt.Errorf("mint.MintDB.SaveMeltRequest(tx, melt_quote): %w", err)
 	}
 
-	err = mint.MintDB.SaveProof(tx, proofs)
+	err = mint.MintDB.SaveProof(ctx, tx, proofs)
 	if err != nil {
-		return fmt.Errorf("mint.MintDB.SaveProof(tx, proofs): %w", err)
+		return fmt.Errorf("mint.MintDB.SaveProof(ctx, tx, proofs): %w", err)
 	}
 	//
 	err = mint.MintDB.Commit(ctx, tx)
@@ -232,9 +236,9 @@ func TestPendingQuotesAndProofsWithPostgresAndMockLNSuccess(t *testing.T) {
 		_ = mint.MintDB.Rollback(ctx, tx)
 	}()
 
-	savedQuote, err := mint.MintDB.GetMeltRequestById(tx, meltRequest.Quote)
+	savedQuote, err := mint.MintDB.GetMeltRequestById(ctx, tx, meltRequest.Quote)
 	if err != nil {
-		t.Fatalf("mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote): %+v ", err)
+		t.Fatalf("mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote): %+v ", err)
 	}
 	if savedQuote.Quote != quoteId {
 		t.Errorf("melt quote id: %+v ", meltRequest.Quote)
@@ -246,18 +250,18 @@ func TestPendingQuotesAndProofsWithPostgresAndMockLNSuccess(t *testing.T) {
 		t.Errorf("saved quote should be marked melted: %+v ", savedQuote)
 	}
 
-	meltChange, err := mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote)
+	meltChange, err := mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote)
 	if err != nil {
-		t.Fatalf("mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote): %+v ", err)
+		t.Fatalf("mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote): %+v ", err)
 	}
 
 	if len(meltChange) > 0 {
 		t.Errorf("\n There should be 0 change.  %+v \n ", len(meltChange))
 	}
 
-	savedProofs, err := mint.MintDB.GetProofsFromQuote(tx, meltRequest.Quote)
+	savedProofs, err := mint.MintDB.GetProofsFromQuote(ctx, tx, meltRequest.Quote)
 	if err != nil {
-		t.Fatalf("mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote): %+v ", err)
+		t.Fatalf("mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote): %+v ", err)
 	}
 
 	totalProof := 0
@@ -316,9 +320,9 @@ func TestPendingQuotesAndProofsWithPostgresAndMockLNFail(t *testing.T) {
 		_ = mint.MintDB.Rollback(ctx, tx)
 	}()
 
-	savedQuote, err := mint.MintDB.GetMeltRequestById(tx, meltRequest.Quote)
+	savedQuote, err := mint.MintDB.GetMeltRequestById(ctx, tx, meltRequest.Quote)
 	if err != nil {
-		t.Fatalf("mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote): %+v ", err)
+		t.Fatalf("mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote): %+v ", err)
 	}
 	if savedQuote.Quote != quoteId {
 		t.Errorf("melt quote id: %+v ", meltRequest.Quote)
@@ -327,18 +331,18 @@ func TestPendingQuotesAndProofsWithPostgresAndMockLNFail(t *testing.T) {
 		t.Errorf("melt quote id: %+v ", meltRequest.Quote)
 	}
 
-	meltChange, err := mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote)
+	meltChange, err := mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote)
 	if err != nil {
-		t.Fatalf("mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote): %+v ", err)
+		t.Fatalf("mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote): %+v ", err)
 	}
 
 	if len(meltChange) != 0 {
 		t.Errorf("\n There should be 0 change.  %+v \n ", len(meltChange))
 	}
 
-	savedProofs, err := mint.MintDB.GetProofsFromQuote(tx, meltRequest.Quote)
+	savedProofs, err := mint.MintDB.GetProofsFromQuote(ctx, tx, meltRequest.Quote)
 	if err != nil {
-		t.Fatalf("mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote): %+v ", err)
+		t.Fatalf("mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote): %+v ", err)
 	}
 
 	if len(savedProofs) > 0 {
@@ -390,9 +394,9 @@ func TestPendingQuotesAndProofsWithPostgresAndMockLNPending(t *testing.T) {
 		_ = mint.MintDB.Rollback(ctx, tx)
 	}()
 
-	savedQuote, err := mint.MintDB.GetMeltRequestById(tx, meltRequest.Quote)
+	savedQuote, err := mint.MintDB.GetMeltRequestById(ctx, tx, meltRequest.Quote)
 	if err != nil {
-		t.Fatalf("mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote): %+v ", err)
+		t.Fatalf("mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote): %+v ", err)
 	}
 	if savedQuote.Quote != quoteId {
 		t.Errorf("melt quote id: %+v ", meltRequest.Quote)
@@ -401,18 +405,18 @@ func TestPendingQuotesAndProofsWithPostgresAndMockLNPending(t *testing.T) {
 		t.Errorf("melt quote id: %+v ", meltRequest.Quote)
 	}
 
-	meltChange, err := mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote)
+	meltChange, err := mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote)
 	if err != nil {
-		t.Fatalf("mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote): %+v ", err)
+		t.Fatalf("mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote): %+v ", err)
 	}
 
 	if len(meltChange) > 0 {
 		t.Errorf("\n There should be 0 change.  %+v \n ", len(meltChange))
 	}
 
-	savedProofs, err := mint.MintDB.GetProofsFromQuote(tx, meltRequest.Quote)
+	savedProofs, err := mint.MintDB.GetProofsFromQuote(ctx, tx, meltRequest.Quote)
 	if err != nil {
-		t.Fatalf("mint.MintDB.GetMeltChangeByQuote(tx, meltRequest.Quote): %+v ", err)
+		t.Fatalf("mint.MintDB.LoadPendingMeltChangeForUpdate(ctx, tx, meltRequest.Quote): %+v ", err)
 	}
 
 	totalProof := 0

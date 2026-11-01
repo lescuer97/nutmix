@@ -36,7 +36,7 @@ func ClearAuthMiddleware(mint *mint.Mint) gin.HandlerFunc {
 						return
 					}
 					if mint.OICDClient == nil {
-						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 						defer cancel()
 						err := mint.SetupOidcService(ctx, mint.Config.MINT_AUTH_OICD_URL)
 						if err != nil {
@@ -51,7 +51,7 @@ func ClearAuthMiddleware(mint *mint.Mint) gin.HandlerFunc {
 					// For paths matching the pattern, check for the "clear auth" header
 					// check if it's valid token
 					token := c.GetHeader("Clear-auth")
-					err := mint.VerifyAuthClearToken(token)
+					err := mint.VerifyAuthClearToken(c.Request.Context(), token)
 					if err != nil {
 						slog.Warn("mint.VerifyAuthClearToken(token)", slog.Any("error", err))
 						c.JSON(400, cashu.ErrorCodeToResponse(cashu.CLEAR_AUTH_FAILED, nil))
@@ -107,7 +107,7 @@ func BlindAuthMiddleware(mint *mint.Mint) gin.HandlerFunc {
 						return
 					}
 
-					reservation, err := mint.ReserveAuthBlindToken(authProof)
+					reservation, err := mint.ReserveAuthBlindToken(c.Request.Context(), authProof)
 					if err != nil {
 						slog.Warn("mint.ReserveAuthBlindToken(authProof)", slog.Any("error", err))
 						c.JSON(400, cashu.ErrorCodeToResponse(cashu.BLIND_AUTH_FAILED, nil))
@@ -117,7 +117,7 @@ func BlindAuthMiddleware(mint *mint.Mint) gin.HandlerFunc {
 					finished := false
 					defer func() {
 						if !finished {
-							if err := mint.FinishAuthBlindToken(reservation, false); err != nil {
+							if err := mint.FinishAuthBlindToken(c.Request.Context(), reservation, false); err != nil {
 								slog.Error("mint.FinishAuthBlindToken(reservation, false)", slog.Any("error", err))
 							}
 						}
@@ -125,7 +125,7 @@ func BlindAuthMiddleware(mint *mint.Mint) gin.HandlerFunc {
 					c.Next()
 					success := c.Writer.Status() >= 200 && c.Writer.Status() < 300 && len(c.Errors) == 0
 					finished = true
-					if err := mint.FinishAuthBlindToken(reservation, success); err != nil {
+					if err := mint.FinishAuthBlindToken(c.Request.Context(), reservation, success); err != nil {
 						slog.Error("mint.FinishAuthBlindToken(reservation)", slog.Any("error", err))
 					}
 					return

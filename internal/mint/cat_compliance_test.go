@@ -110,7 +110,7 @@ func TestCATClaimsCompliance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = m.VerifyAuthClearToken(encoded)
+			err = m.VerifyAuthClearToken(t.Context(), encoded)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("VerifyAuthClearToken() error = %v, wantErr %v", err, tc.wantErr)
 			}

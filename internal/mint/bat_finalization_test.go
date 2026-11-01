@@ -46,19 +46,19 @@ func (db *batFinalizationDB) Commit(context.Context, pgx.Tx) error {
 	return nil
 }
 func (*batFinalizationDB) Rollback(context.Context, pgx.Tx) error { return nil }
-func (db *batFinalizationDB) GetProofsFromSecretCurve(pgx.Tx, []cashu.WrappedPublicKey) (cashu.Proofs, error) {
+func (db *batFinalizationDB) GetProofsFromSecretCurve(context.Context, pgx.Tx, []cashu.WrappedPublicKey) (cashu.Proofs, error) {
 	if db.proof.Id == "" {
 		return nil, nil
 	}
 	return cashu.Proofs{db.proof}, nil
 }
-func (db *batFinalizationDB) SetProofsState(_ pgx.Tx, proofs cashu.Proofs, state cashu.ProofState) error {
+func (db *batFinalizationDB) SetProofsState(_ context.Context, _ pgx.Tx, proofs cashu.Proofs, state cashu.ProofState) error {
 	db.setCalls++
 	proofs.SetProofsState(state)
 	db.proof = proofs[0]
 	return nil
 }
-func (db *batFinalizationDB) DeleteProofs(pgx.Tx, cashu.Proofs) error {
+func (db *batFinalizationDB) DeleteProofs(context.Context, pgx.Tx, cashu.Proofs) error {
 	db.deleteCalls++
 	db.proof = cashu.Proof{}
 	return nil
@@ -68,21 +68,23 @@ func TestBATFinalizationSpendsAndIsIdempotent(t *testing.T) {
 	owner := "ownerA"
 	db := &batFinalizationDB{proof: cashu.Proof{Id: "id", Quote: &owner, State: cashu.PROOF_PENDING}}
 	m := &Mint{MintDB: db}
-	if err := m.FinishAuthBlindToken(db.proof, true); err != nil {
+	if err := m.FinishAuthBlindToken(t.Context(), db.proof, true); err != nil {
 		t.Fatal(err)
 	}
 	if db.proof.State != cashu.PROOF_SPENT {
 		t.Fatalf("state=%v", db.proof.State)
 	}
-	if err := m.FinishAuthBlindToken(db.proof, true); err != nil {
+	if err := m.FinishAuthBlindToken(t.Context(), db.proof, true); err != nil {
 		t.Fatalf("idempotent finish: %v", err)
 	}
 }
 
-func TestBATFinalizationFailureDeletesReservation(t *testing.T) {
+func TestBATFinalizationFailureDeletesReservationAfterRequestCancellation(t *testing.T) {
 	owner := "ownerA"
 	db := &batFinalizationDB{proof: cashu.Proof{Id: "id", Quote: &owner, State: cashu.PROOF_PENDING}}
-	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(db.proof, false); err != nil {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(ctx, db.proof, false); err != nil {
 		t.Fatal(err)
 	}
 	if db.proof.Id != "" || db.deleteCalls != 1 {
@@ -98,7 +100,7 @@ func TestBATFinalizationRetriesTransientGetTx(t *testing.T) {
 		}
 		return nil
 	}}
-	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(db.proof, true); err != nil {
+	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(t.Context(), db.proof, true); err != nil {
 		t.Fatal(err)
 	}
 	if db.getTxCalls != 2 || db.proof.State != cashu.PROOF_SPENT {
@@ -116,7 +118,7 @@ func TestBATFinalizationRetriesAmbiguousCommit(t *testing.T) {
 		}
 		return nil
 	}
-	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(db.proof, true); err != nil {
+	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(t.Context(), db.proof, true); err != nil {
 		t.Fatal(err)
 	}
 	if db.commitCalls != 1 || db.setCalls != 1 || db.proof.State != cashu.PROOF_SPENT {
@@ -128,13 +130,13 @@ func TestBATFinalizationOwnershipChangeDoesNotMutateReplacement(t *testing.T) {
 	ownerA, ownerB := "ownerA", "ownerB"
 	db := &batFinalizationDB{proof: cashu.Proof{Id: "id", Quote: &ownerB, State: cashu.PROOF_PENDING}}
 	reservation := cashu.Proof{Id: "id", Quote: &ownerA, State: cashu.PROOF_PENDING}
-	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(reservation, false); err != nil {
+	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(t.Context(), reservation, false); err != nil {
 		t.Fatal(err)
 	}
 	if db.deleteCalls != 0 || *db.proof.Quote != ownerB {
 		t.Fatalf("replacement mutated: %+v", db.proof)
 	}
-	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(reservation, true); err == nil {
+	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(t.Context(), reservation, true); err == nil {
 		t.Fatal("success with changed owner should fail")
 	}
 }
@@ -143,7 +145,7 @@ func TestBATFinalizationRetriesBoundedAndHonorsReservationValidation(t *testing.
 	db := &batFinalizationDB{getTxErr: func(int) error { return errors.New("db unavailable") }}
 	owner := "ownerA"
 	proof := cashu.Proof{Quote: &owner}
-	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(proof, true); err == nil {
+	if err := (&Mint{MintDB: db}).FinishAuthBlindToken(t.Context(), proof, true); err == nil {
 		t.Fatal("expected error")
 	}
 	if db.getTxCalls != 3 {
@@ -158,7 +160,7 @@ func TestBATFinalizationContextBoundsBlockingGetTx(t *testing.T) {
 	owner := "ownerA"
 	db := &batFinalizationDB{waitForCancellation: true}
 	started := time.Now()
-	err := (&Mint{MintDB: db}).FinishAuthBlindToken(cashu.Proof{Quote: &owner}, true)
+	err := (&Mint{MintDB: db}).FinishAuthBlindToken(t.Context(), cashu.Proof{Quote: &owner}, true)
 	if err == nil {
 		t.Fatal("expected timed out finalization")
 	}

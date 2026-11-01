@@ -29,10 +29,10 @@ type swapEventOp struct { //nolint:govet // Test double field order is not perfo
 // calling them.
 type swapEventDB struct { //nolint:govet // Test double field order is not performance critical.
 	database.MintDB
-	commits            int
-	commitErrAt        int
-	rollbackErr        error
-	saveRestoreSigsErr error
+	commits                int
+	commitErrAt            int
+	rollbackErr            error
+	insertSignedOutputsErr error
 
 	committed map[string]cashu.ProofState
 	deleted   map[string]bool
@@ -46,24 +46,9 @@ func newSwapEventDB() *swapEventDB {
 	}
 }
 
-// swapEventTx routes the direct pgx.Tx Commit/Rollback calls made by ExecuteSwap
-// back into the fake database so commit ordering is tracked consistently.
-type swapEventTx struct {
-	pgx.Tx
-	db *swapEventDB
-}
-
-func (tx *swapEventTx) Commit(ctx context.Context) error {
-	return tx.db.Commit(ctx, tx)
-}
-
-func (tx *swapEventTx) Rollback(ctx context.Context) error {
-	return tx.db.Rollback(ctx, tx)
-}
-
 func (db *swapEventDB) GetTx(context.Context) (pgx.Tx, error) {
 	db.staged = nil
-	return &swapEventTx{db: db}, nil //nolint:exhaustruct // Only the routing database matters.
+	return nil, nil
 }
 
 func (db *swapEventDB) Commit(context.Context, pgx.Tx) error {
@@ -106,31 +91,31 @@ func proofStateKeys(proofs []cashu.Proof) []string {
 	return keys
 }
 
-func (db *swapEventDB) GetProofsFromSecretCurve(pgx.Tx, []cashu.WrappedPublicKey) (cashu.Proofs, error) {
+func (db *swapEventDB) GetProofsFromSecretCurve(context.Context, pgx.Tx, []cashu.WrappedPublicKey) (cashu.Proofs, error) {
 	return nil, nil
 }
 
-func (db *swapEventDB) GetRestoreSigsFromBlindedMessages(pgx.Tx, []cashu.WrappedPublicKey) ([]cashu.RecoverSigDB, error) {
-	return nil, nil
+func (db *swapEventDB) CheckBlindMessagesAvailable(context.Context, pgx.Tx, []cashu.WrappedPublicKey) error {
+	return nil
 }
 
-func (db *swapEventDB) SaveProof(_ pgx.Tx, proofs []cashu.Proof) error {
+func (db *swapEventDB) SaveProof(_ context.Context, _ pgx.Tx, proofs []cashu.Proof) error {
 	for _, proof := range proofs {
 		db.staged = append(db.staged, swapEventOp{kind: "state", keys: []string{proof.Y.ToHex()}, state: proof.State})
 	}
 	return nil
 }
 
-func (db *swapEventDB) SetProofsState(_ pgx.Tx, proofs cashu.Proofs, state cashu.ProofState) error {
+func (db *swapEventDB) SetProofsState(_ context.Context, _ pgx.Tx, proofs cashu.Proofs, state cashu.ProofState) error {
 	db.staged = append(db.staged, swapEventOp{kind: "state", keys: proofStateKeys(proofs), state: state})
 	return nil
 }
 
-func (db *swapEventDB) SaveRestoreSigs(pgx.Tx, []cashu.RecoverSigDB) error {
-	return db.saveRestoreSigsErr
+func (db *swapEventDB) InsertSignedOutputs(context.Context, pgx.Tx, []cashu.SignedOutput) error {
+	return db.insertSignedOutputsErr
 }
 
-func (db *swapEventDB) DeleteProofs(_ pgx.Tx, proofs cashu.Proofs) error {
+func (db *swapEventDB) DeleteProofs(_ context.Context, _ pgx.Tx, proofs cashu.Proofs) error {
 	db.staged = append(db.staged, swapEventOp{kind: "delete", keys: proofStateKeys(proofs)}) //nolint:exhaustruct // Deletes carry no state.
 	return nil
 }
@@ -152,7 +137,7 @@ func (s *swapEventSigner) VerifyProofs([]cashu.Proof) error {
 	return nil
 }
 
-func (s *swapEventSigner) SignBlindMessages(messages []cashu.BlindedMessage) ([]cashu.BlindSignature, []cashu.RecoverSigDB, error) {
+func (s *swapEventSigner) SignBlindMessages(_ context.Context, messages []cashu.BlindedMessage) ([]cashu.BlindSignature, []cashu.SignedOutput, error) {
 	if s.signHook != nil {
 		s.signHook()
 	}
@@ -333,7 +318,7 @@ func TestExecuteSwapEmitsUnspentAfterConfirmedCleanup(t *testing.T) {
 // the pending proofs are cleaned up and UNSPENT is emitted.
 func TestExecuteSwapEmitsUnspentAfterRolledBackSpend(t *testing.T) {
 	db := newSwapEventDB()
-	db.saveRestoreSigsErr = errors.New("save restore sigs failed")
+	db.insertSignedOutputsErr = errors.New("save restore sigs failed")
 	run := runSwapEvents(t, db, nil)
 
 	if run.err == nil {

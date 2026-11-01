@@ -32,11 +32,11 @@ func (db authFailureDB) GetTx(context.Context) (pgx.Tx, error) {
 	return nil, nil
 }
 
-func (authFailureDB) GetRestoreSigsFromBlindedMessages(pgx.Tx, []cashu.WrappedPublicKey) ([]cashu.RecoverSigDB, error) {
-	return nil, nil
+func (authFailureDB) CheckBlindMessagesAvailable(context.Context, pgx.Tx, []cashu.WrappedPublicKey) error {
+	return nil
 }
 
-func (db authFailureDB) SaveRestoreSigs(pgx.Tx, []cashu.RecoverSigDB) error {
+func (db authFailureDB) InsertSignedOutputs(context.Context, pgx.Tx, []cashu.SignedOutput) error {
 	if db.failure == "save signatures" {
 		return errors.New("private database detail")
 	}
@@ -58,7 +58,7 @@ func (authFailureSigner) GetAuthKeys() (signer.GetKeysetsResponse, error) {
 	return signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{{Id: "auth-keyset", Unit: "auth"}}}, nil
 }
 
-func (authFailureSigner) SignBlindMessages(messages []cashu.BlindedMessage) ([]cashu.BlindSignature, []cashu.RecoverSigDB, error) {
+func (authFailureSigner) SignBlindMessages(_ context.Context, messages []cashu.BlindedMessage) ([]cashu.BlindSignature, []cashu.SignedOutput, error) {
 	return []cashu.BlindSignature{{Id: messages[0].Id, Amount: messages[0].Amount}}, nil, nil
 }
 

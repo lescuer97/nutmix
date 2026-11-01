@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/lescuer97/nutmix/api/cashu"
 	"github.com/lescuer97/nutmix/internal/lightning"
 	"github.com/lightningnetwork/lnd/invoices"
@@ -46,7 +44,7 @@ func CheckMeltRequest(ctx context.Context, mint *Mint, quoteId string) (cashu.Po
 		return quote.GetPostMeltQuoteResponse(), fmt.Errorf("zpay32.Decode(quote.Request, mint.LightningBackend.GetNetwork()). %w", err)
 	}
 
-	status, preimage, feesAmount, err := mint.LightningBackend.CheckPayed(quote.Quote, invoice, quote.CheckingId)
+	status, preimage, feesAmount, err := mint.LightningBackend.CheckPayed(ctx, quote.Quote, invoice, quote.CheckingId)
 	if err != nil {
 		if errors.Is(err, invoices.ErrInvoiceNotFound) || strings.Contains(err.Error(), "NotFound") {
 			return quote.GetPostMeltQuoteResponse(), nil
@@ -59,8 +57,8 @@ func CheckMeltRequest(ctx context.Context, mint *Mint, quoteId string) (cashu.Po
 	if err != nil {
 		return quote.GetPostMeltQuoteResponse(), err
 	}
-	defer func() { _ = mint.MintDB.Rollback(ctx, resultTx) }()
-	current, err := mint.MintDB.GetMeltRequestById(resultTx, quoteId)
+	defer mint.rollbackIndependent(ctx, resultTx)
+	current, err := mint.MintDB.GetMeltRequestById(ctx, resultTx, quoteId)
 	if err != nil {
 		return quote.GetPostMeltQuoteResponse(), err
 	}
@@ -90,7 +88,7 @@ func CheckMeltRequest(ctx context.Context, mint *Mint, quoteId string) (cashu.Po
 		quote.State = cashu.UNPAID
 	}
 
-	err = mint.MintDB.AddPreimageMeltRequest(resultTx, quote.Quote, preimage)
+	err = mint.MintDB.AddPreimageMeltRequest(ctx, resultTx, quote.Quote, preimage)
 	if err != nil {
 		return quote.GetPostMeltQuoteResponse(), fmt.Errorf("database.AddPaymentPreimageToMeltRequest(pool, preimage, quote.Quote) %w", err)
 	}
@@ -112,14 +110,8 @@ func (mint *Mint) readLegacyMeltQuote(ctx context.Context, quoteId string, op *m
 		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
 	}
 
-	defer func() {
-		rollbackErr := mint.MintDB.Rollback(ctx, tx)
-		if rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-			slog.Warn("rollback error", slog.Any("error", rollbackErr))
-		}
-	}()
-
-	quote, err := mint.MintDB.GetMeltRequestById(tx, quoteId)
+	defer mint.rollbackIndependent(ctx, tx)
+	quote, err := mint.MintDB.GetMeltRequestById(ctx, tx, quoteId)
 	if err != nil {
 		return quote, fmt.Errorf("database.GetMintQuoteById(pool, quoteId). %w", err)
 	}

@@ -39,7 +39,7 @@ type batLifecycleDB struct { //nolint:govet // Test fixture keeps synchronized p
 func (*batLifecycleDB) GetTx(context.Context) (pgx.Tx, error)  { return nil, nil }
 func (*batLifecycleDB) Commit(context.Context, pgx.Tx) error   { return nil }
 func (*batLifecycleDB) Rollback(context.Context, pgx.Tx) error { return nil }
-func (db *batLifecycleDB) GetProofsFromSecretCurve(_ pgx.Tx, ys []cashu.WrappedPublicKey) (cashu.Proofs, error) {
+func (db *batLifecycleDB) GetProofsFromSecretCurve(_ context.Context, _ pgx.Tx, ys []cashu.WrappedPublicKey) (cashu.Proofs, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	wanted := map[string]bool{}
@@ -54,7 +54,7 @@ func (db *batLifecycleDB) GetProofsFromSecretCurve(_ pgx.Tx, ys []cashu.WrappedP
 	}
 	return out, nil
 }
-func (db *batLifecycleDB) SaveProof(_ pgx.Tx, ps []cashu.Proof) error {
+func (db *batLifecycleDB) SaveProof(_ context.Context, _ pgx.Tx, ps []cashu.Proof) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	for _, p := range ps {
@@ -67,7 +67,7 @@ func (db *batLifecycleDB) SaveProof(_ pgx.Tx, ps []cashu.Proof) error {
 	db.proofs = append(db.proofs, ps...)
 	return nil
 }
-func (db *batLifecycleDB) SetProofsState(_ pgx.Tx, ps cashu.Proofs, state cashu.ProofState) error {
+func (db *batLifecycleDB) SetProofsState(_ context.Context, _ pgx.Tx, ps cashu.Proofs, state cashu.ProofState) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	for i := range db.proofs {
@@ -79,7 +79,7 @@ func (db *batLifecycleDB) SetProofsState(_ pgx.Tx, ps cashu.Proofs, state cashu.
 	}
 	return nil
 }
-func (db *batLifecycleDB) DeleteProofs(_ pgx.Tx, ps cashu.Proofs) error {
+func (db *batLifecycleDB) DeleteProofs(_ context.Context, _ pgx.Tx, ps cashu.Proofs) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	for _, p := range ps {

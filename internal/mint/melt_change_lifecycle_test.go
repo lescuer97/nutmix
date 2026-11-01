@@ -43,9 +43,11 @@ func TestMeltChangeImmediateAndReconciledSettlement(t *testing.T) {
 					quote = db.MeltRequest[0]
 					quote.State, quote.Melted, quote.FeePaid = cashu.PAID, true, 10
 					// Signing must use persisted blanks, not the request's output slice.
-					quote, _, _, err = mint.finalizePaidBolt11Melt(context.Background(), bolt11MeltData{
+					op := mint.beginMeltOperation(quote.Quote)
+					quote, _, _, err = mint.finalizeMeltForOperation(context.Background(), bolt11MeltData{
 						AmountProofs: cashu.NewAmount(cashu.Sat, amount), Fee: cashu.NewAmount(cashu.Sat, 0), Unit: cashu.Sat,
-					}, cashu.PostMeltBolt11Request{Inputs: db.Proofs}, quote, cashu.NewAmount(cashu.Sat, 10))
+					}, cashu.PostMeltBolt11Request{Inputs: db.Proofs}, quote, cashu.NewAmount(cashu.Sat, 10), op)
+					mint.endMeltOperation(op)
 				} else {
 					quote, err = mint.RefreshMeltQuoteState(context.Background(), "melt")
 				}
@@ -73,7 +75,7 @@ func TestMeltChangeImmediateAndReconciledSettlement(t *testing.T) {
 				if err != nil || len(reloaded.Change) != want {
 					t.Fatalf("repeated quote read lost change: %+v %v", reloaded, err)
 				}
-				if err := db.CheckBlindMessagesAvailable(nil, []cashu.WrappedPublicKey{keys[2]}); err != nil {
+				if err := db.CheckBlindMessagesAvailable(context.Background(), nil, []cashu.WrappedPublicKey{keys[2]}); err != nil {
 					t.Fatalf("unused blank remains reserved: %v", err)
 				}
 			})
@@ -104,7 +106,7 @@ func TestMeltChangeUncertaintyRetainsBlanksAndFailureReleasesThem(t *testing.T) 
 				if quote.State != cashu.PENDING || len(db.MeltChange) != 2 || len(db.Proofs) != 1 {
 					t.Fatal("uncertain payment released ownership")
 				}
-				if err := db.CheckBlindMessagesAvailable(nil, keys); !errors.Is(err, cashu.ErrOutputPending) {
+				if err := db.CheckBlindMessagesAvailable(context.Background(), nil, keys); !errors.Is(err, cashu.ErrOutputPending) {
 					t.Fatalf("uncertain blanks became available: %v", err)
 				}
 			}

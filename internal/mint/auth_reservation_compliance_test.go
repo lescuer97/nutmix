@@ -17,7 +17,7 @@ func TestBATReservationRejectsMissingPointAndFieldsBeforeDependencies(t *testing
 		{C: cashu.WrappedPublicKey{PublicKey: pub}, Secret: "s"},
 		{C: cashu.WrappedPublicKey{PublicKey: pub}, Id: "auth"},
 	} {
-		if _, err := m.ReserveAuthBlindToken(proof); !errors.Is(err, cashu.ErrInvalidAuthToken) {
+		if _, err := m.ReserveAuthBlindToken(t.Context(), proof); !errors.Is(err, cashu.ErrInvalidAuthToken) {
 			t.Fatalf("ReserveAuthBlindToken(%+v)=%v", proof, err)
 		}
 	}

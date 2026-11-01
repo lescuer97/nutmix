@@ -3,7 +3,6 @@ package postgresql
 import (
 	"context"
 	"encoding/hex"
-	"fmt"
 	"log"
 	"testing"
 	"time"
@@ -11,46 +10,10 @@ import (
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/lescuer97/nutmix/api/cashu"
 	"github.com/lescuer97/nutmix/internal/utils"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 func TestAddAndRequestMintRequestValidPubkey(t *testing.T) {
-	const posgrespassword = "password"
-	const postgresuser = "user"
-	ctx := context.Background()
-
-	postgresContainer, err := postgres.Run(ctx, "postgres:16.2",
-		postgres.WithDatabase("postgres"),
-		postgres.WithUsername(postgresuser),
-		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		err := postgresContainer.Terminate(ctx)
-		if err != nil {
-			t.Fatalf("failed to terminate container: %s", err)
-		}
-	}()
-
-	connUri, err := postgresContainer.ConnectionString(ctx)
-	if err != nil {
-		t.Fatal(fmt.Errorf("failed to get connection string: %w", err))
-	}
-
-	t.Setenv("DATABASE_URL", connUri)
-
-	db, err := DatabaseSetup(ctx, "migrations")
-	if err != nil {
-		t.Fatalf("could not setup migration. %v", err)
-	}
+	db, ctx := setupTestDB(t)
 
 	pubkeyStr := "03d56ce4e446a85bbdaa547b4ec2b073d40ff802831352b8272b7dd7a4de5a7cac"
 	pubkeyBytes, err := hex.DecodeString(pubkeyStr)
@@ -124,40 +87,7 @@ func TestAddAndRequestMintRequestValidPubkey(t *testing.T) {
 	}
 }
 func TestAddAndRequestMintRequestNilPubkey(t *testing.T) {
-	const posgrespassword = "password"
-	const postgresuser = "user"
-	ctx := context.Background()
-
-	postgresContainer, err := postgres.Run(ctx, "postgres:16.2",
-		postgres.WithDatabase("postgres"),
-		postgres.WithUsername(postgresuser),
-		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		err := postgresContainer.Terminate(ctx)
-		if err != nil {
-			t.Fatalf("failed to terminate container: %s", err)
-		}
-	}()
-
-	connUri, err := postgresContainer.ConnectionString(ctx)
-	if err != nil {
-		t.Fatal(fmt.Errorf("failed to get connection string: %w", err))
-	}
-
-	t.Setenv("DATABASE_URL", connUri)
-
-	db, err := DatabaseSetup(ctx, "migrations")
-	if err != nil {
-		t.Fatalf("could not setup migration. %v", err)
-	}
+	db, ctx := setupTestDB(t)
 
 	quoteId, err := utils.RandomHash()
 	if err != nil {
@@ -263,7 +193,7 @@ func TestSaveProofAndGetBySecret_ValidPubkey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	err = db.SaveProof(tx, []cashu.Proof{proof})
+	err = db.SaveProof(ctx, tx, []cashu.Proof{proof})
 	if err != nil {
 		t.Fatalf("db.SaveProof failed: %v", err)
 	}
@@ -277,7 +207,7 @@ func TestSaveProofAndGetBySecret_ValidPubkey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	proofs, err := db.GetProofsFromSecret(tx, []string{secret})
+	proofs, err := db.GetProofsFromSecret(ctx, tx, []string{secret})
 	if err != nil {
 		t.Fatalf("db.GetProofsFromSecret failed: %v", err)
 	}
@@ -367,7 +297,7 @@ func TestSaveProofAndGetBySecretCurve_ValidPubkey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	err = db.SaveProof(tx, []cashu.Proof{proof})
+	err = db.SaveProof(ctx, tx, []cashu.Proof{proof})
 	if err != nil {
 		t.Fatalf("db.SaveProof failed: %v", err)
 	}
@@ -381,7 +311,7 @@ func TestSaveProofAndGetBySecretCurve_ValidPubkey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	proofs, err := db.GetProofsFromSecretCurve(tx, []cashu.WrappedPublicKey{wrappedY})
+	proofs, err := db.GetProofsFromSecretCurve(ctx, tx, []cashu.WrappedPublicKey{wrappedY})
 	if err != nil {
 		t.Fatalf("db.GetProofsFromSecretCurve failed: %v", err)
 	}
@@ -421,7 +351,7 @@ func TestSaveProofAndGetBySecretCurve_ValidPubkey(t *testing.T) {
 	}
 }
 
-func TestSaveRestoreSigsAndGet_WithoutDLEQ(t *testing.T) {
+func TestInsertSignedOutputsAndGet_WithoutDLEQ(t *testing.T) {
 	db, ctx := setupTestDB(t)
 
 	// Create valid public keys for B_ and C_ fields (using different keys)
@@ -450,15 +380,8 @@ func TestSaveRestoreSigsAndGet_WithoutDLEQ(t *testing.T) {
 
 	now := time.Now().Unix()
 
-	recoverSig := cashu.RecoverSigDB{
-		B_:        wrappedB,
-		C_:        wrappedC,
-		Dleq:      nil,
-		Id:        "test_keyset_id",
-		MeltQuote: "",
-		MintQuote: "",
-		Amount:    100,
-		CreatedAt: now,
+	recoverSig := cashu.SignedOutput{
+		B_: wrappedB, C_: wrappedC, Dleq: nil, Id: "test_keyset_id", Amount: 100, CreatedAt: now,
 	}
 
 	// Save the recovery signature
@@ -466,9 +389,9 @@ func TestSaveRestoreSigsAndGet_WithoutDLEQ(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	err = db.SaveRestoreSigs(tx, []cashu.RecoverSigDB{recoverSig})
+	err = db.InsertSignedOutputs(ctx, tx, []cashu.SignedOutput{recoverSig})
 	if err != nil {
-		t.Fatalf("db.SaveRestoreSigs failed: %v", err)
+		t.Fatalf("db.InsertSignedOutputs failed: %v", err)
 	}
 	err = tx.Commit(ctx)
 	if err != nil {
@@ -480,7 +403,7 @@ func TestSaveRestoreSigsAndGet_WithoutDLEQ(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	sigs, err := db.GetRestoreSigsFromBlindedMessages(tx, []cashu.WrappedPublicKey{wrappedB})
+	sigs, err := db.GetRestoreSigsFromBlindedMessages(ctx, tx, []cashu.WrappedPublicKey{wrappedB})
 	if err != nil {
 		t.Fatalf("db.GetRestoreSigsFromBlindedMessages failed: %v", err)
 	}
@@ -526,7 +449,7 @@ func TestSaveRestoreSigsAndGet_WithoutDLEQ(t *testing.T) {
 	}
 }
 
-func TestSaveRestoreSigsAndGet_MultipleSigs(t *testing.T) {
+func TestInsertSignedOutputsAndGet_MultipleSigs(t *testing.T) {
 	db, ctx := setupTestDB(t)
 
 	// Create first signature with its own B_ and C_
@@ -561,24 +484,20 @@ func TestSaveRestoreSigsAndGet_MultipleSigs(t *testing.T) {
 
 	now := time.Now().Unix()
 
-	sig1 := cashu.RecoverSigDB{
+	sig1 := cashu.SignedOutput{
 		B_:        wrappedB1,
 		C_:        wrappedC1,
 		Dleq:      dleq,
 		Id:        "keyset1",
-		MeltQuote: "",
-		MintQuote: "",
 		Amount:    100,
 		CreatedAt: now,
 	}
 
-	sig2 := cashu.RecoverSigDB{
+	sig2 := cashu.SignedOutput{
 		B_:        wrappedB2,
 		C_:        wrappedC2,
 		Dleq:      dleq,
 		Id:        "keyset2",
-		MeltQuote: "",
-		MintQuote: "",
 		Amount:    200,
 		CreatedAt: now,
 	}
@@ -588,9 +507,9 @@ func TestSaveRestoreSigsAndGet_MultipleSigs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	err = db.SaveRestoreSigs(tx, []cashu.RecoverSigDB{sig1, sig2})
+	err = db.InsertSignedOutputs(ctx, tx, []cashu.SignedOutput{sig1, sig2})
 	if err != nil {
-		t.Fatalf("db.SaveRestoreSigs failed: %v", err)
+		t.Fatalf("db.InsertSignedOutputs failed: %v", err)
 	}
 	err = tx.Commit(ctx)
 	if err != nil {
@@ -602,7 +521,7 @@ func TestSaveRestoreSigsAndGet_MultipleSigs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	sigs, err := db.GetRestoreSigsFromBlindedMessages(tx, []cashu.WrappedPublicKey{wrappedB1, wrappedB2})
+	sigs, err := db.GetRestoreSigsFromBlindedMessages(ctx, tx, []cashu.WrappedPublicKey{wrappedB1, wrappedB2})
 	if err != nil {
 		t.Fatalf("db.GetRestoreSigsFromBlindedMessages failed: %v", err)
 	}
@@ -651,42 +570,9 @@ func TestSaveRestoreSigsAndGet_MultipleSigs(t *testing.T) {
 }
 
 func setupTestDB(t *testing.T) (Postgresql, context.Context) {
-	const posgrespassword = "password"
-	const postgresuser = "user"
+	t.Helper()
 	ctx := context.Background()
-
-	postgresContainer, err := postgres.Run(ctx, "postgres:16.2",
-		postgres.WithDatabase("postgres"),
-		postgres.WithUsername(postgresuser),
-		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		err := postgresContainer.Terminate(ctx)
-		if err != nil {
-			t.Fatalf("failed to terminate container: %s", err)
-		}
-	})
-
-	connUri, err := postgresContainer.ConnectionString(ctx)
-	if err != nil {
-		t.Fatal(fmt.Errorf("failed to get connection string: %w", err))
-	}
-
-	t.Setenv("DATABASE_URL", connUri)
-
-	db, err := DatabaseSetup(ctx, "migrations")
-	if err != nil {
-		t.Fatalf("could not setup migration. %v", err)
-	}
-
-	return db, ctx
+	return setupTestDatabase(t, ctx), ctx
 }
 
 func TestSearchLightningRequestsAppliesSinceLimitAndEscapesWildcards(t *testing.T) {

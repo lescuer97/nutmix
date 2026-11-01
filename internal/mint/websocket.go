@@ -26,13 +26,6 @@ type SubscriptionSnapshot struct {
 // installs no watchers unless every fresh persisted snapshot succeeds.
 func (m *Mint) SnapshotAndWatch(ctx context.Context, kind cashu.SubscriptionKind, filters []string, owner string) (SubscriptionSnapshot, error) {
 	var snapshot SubscriptionSnapshot
-	refreshedMelts := make(map[string]cashu.MeltRequestDB)
-	meltOps := make(map[string]*meltOperation)
-	defer func() {
-		for _, op := range meltOps {
-			m.endMeltOperation(op)
-		}
-	}()
 	keys := make([]cashu.WrappedPublicKey, 0, len(filters))
 	for _, filter := range filters {
 		if filter == "" {
@@ -63,16 +56,9 @@ func (m *Mint) SnapshotAndWatch(ctx context.Context, kind cashu.SubscriptionKind
 				return snapshot, err
 			}
 		case cashu.Bolt11MeltQuote:
-			if _, exists := meltOps[filter]; exists {
-				continue
-			}
-			op := m.beginMeltOperation(filter)
-			meltOps[filter] = op
-			quote, err := m.refreshMeltQuoteStateForOperation(ctx, filter, op)
-			if err != nil {
+			if _, err := m.RefreshMeltQuoteState(ctx, filter); err != nil {
 				return snapshot, err
 			}
-			refreshedMelts[filter] = quote
 		}
 	}
 	m.transitionMu.Lock()
@@ -102,13 +88,9 @@ func (m *Mint) SnapshotAndWatch(ctx context.Context, kind cashu.SubscriptionKind
 				}
 				snapshot.Payloads = append(snapshot.Payloads, quote.PostMintQuoteBolt11Response())
 			} else {
-				quote, err := m.MintDB.GetMeltRequestById(tx, filter)
+				quote, err := m.MintDB.GetMeltRequestById(ctx, tx, filter)
 				if err != nil {
 					return snapshot, err
-				}
-				if refreshed := refreshedMelts[filter]; meltOps[filter].currentLocked() &&
-					quote.State == cashu.PAID && sameMeltSettlement(quote, refreshed) {
-					quote.Change = refreshed.Change
 				}
 				snapshot.Payloads = append(snapshot.Payloads, quote.GetPostMeltQuoteResponse())
 			}

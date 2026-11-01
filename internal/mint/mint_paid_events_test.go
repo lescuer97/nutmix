@@ -52,6 +52,10 @@ func (db *mintPaidEventDB) ChangeMintRequestState(_ pgx.Tx, _ string, state cash
 	return nil
 }
 
+func (db *mintPaidEventDB) InsertMintSignedOutputs(context.Context, pgx.Tx, string, []cashu.SignedOutput) error {
+	return nil
+}
+
 func (db *mintPaidEventDB) Commit(ctx context.Context, tx pgx.Tx) error {
 	if db.onCommit != nil {
 		db.onCommit()

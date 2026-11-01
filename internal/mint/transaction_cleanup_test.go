@@ -34,15 +34,15 @@ func (db *transactionCleanupDB) Rollback(context.Context, pgx.Tx) error {
 	return nil
 }
 
-func (db *transactionCleanupDB) GetMeltRequestById(pgx.Tx, string) (cashu.MeltRequestDB, error) {
+func (db *transactionCleanupDB) GetMeltRequestById(context.Context, pgx.Tx, string) (cashu.MeltRequestDB, error) {
 	return db.meltRequest, nil
 }
 
-func (db *transactionCleanupDB) GetRestoreSigsFromBlindedMessages(pgx.Tx, []cashu.WrappedPublicKey) ([]cashu.RecoverSigDB, error) {
+func (db *transactionCleanupDB) GetRestoreSigsFromBlindedMessages(context.Context, pgx.Tx, []cashu.WrappedPublicKey) ([]cashu.RecoverSigDB, error) {
 	return nil, db.restoreErr
 }
 
-func (db *transactionCleanupDB) GetProofsFromSecretCurve(pgx.Tx, []cashu.WrappedPublicKey) (cashu.Proofs, error) {
+func (db *transactionCleanupDB) GetProofsFromSecretCurve(context.Context, pgx.Tx, []cashu.WrappedPublicKey) (cashu.Proofs, error) {
 	return db.proofs, nil
 }
 
@@ -78,7 +78,7 @@ func TestTransactionCleanupOnEarlyReturns(t *testing.T) {
 		mint := Mint{MintDB: db, Signer: transactionCleanupSigner{}} //nolint:exhaustruct // Signer methods must not be called.
 		_, publicKey := btcec.PrivKeyFromBytes([]byte{1})
 
-		err := mint.VerifyAuthBlindToken(cashu.AuthProof{ //nolint:exhaustruct // Only fields required before the used-proof check matter.
+		err := mint.VerifyAuthBlindToken(t.Context(), cashu.AuthProof{ //nolint:exhaustruct // Only fields required before the used-proof check matter.
 			Id:     "auth",
 			Secret: "used",
 			C:      cashu.WrappedPublicKey{PublicKey: publicKey},

@@ -20,7 +20,7 @@ type reviewBackend struct {
 	pay   func() lightning.PaymentResponse
 }
 
-func (b reviewBackend) CheckPayed(string, *zpay32.Invoice, string) (lightning.PaymentStatus, string, cashu.Amount, error) {
+func (b reviewBackend) CheckPayed(context.Context, string, *zpay32.Invoice, string) (lightning.PaymentStatus, string, cashu.Amount, error) {
 	return b.check(), "preimage", cashu.NewAmount(cashu.Sat, 0), nil
 }
 
@@ -49,15 +49,17 @@ func (s reviewSigner) VerifyProofs([]cashu.Proof) error {
 	return nil
 }
 
-func (s reviewSigner) SignBlindMessages(messages []cashu.BlindedMessage) ([]cashu.BlindSignature, []cashu.RecoverSigDB, error) {
+func (s reviewSigner) SignBlindMessages(_ context.Context, messages []cashu.BlindedMessage) ([]cashu.BlindSignature, []cashu.SignedOutput, error) {
 	if s.sign != nil {
 		s.sign()
 	}
 	signatures := make([]cashu.BlindSignature, len(messages))
+	outputs := make([]cashu.SignedOutput, len(messages))
 	for i, message := range messages {
+		outputs[i] = cashu.SignedOutput{B_: message.B_, C_: message.B_, Id: message.Id, Amount: message.Amount}
 		signatures[i] = cashu.BlindSignature{Id: message.Id, Amount: message.Amount, C_: message.B_} //nolint:exhaustruct // Cryptographic signing is unrelated to ordering.
 	}
-	return signatures, nil, nil
+	return signatures, outputs, nil
 }
 
 func reviewPendingMelt(t *testing.T) (*meltEventDB, cashu.Proofs, cashu.PostMeltBolt11Request) {
@@ -219,7 +221,7 @@ func TestReviewBlockingSignerAllowsUnrelatedSnapshotAndTransition(t *testing.T) 
 			go func() {
 				var err error
 				if phase == "auth-verification" {
-					_, err = m.ReserveAuthBlindToken(cashu.AuthProof{Id: meltEventKeysetId, C: proofs[0].C, Secret: "review-auth", Amount: 1})
+					_, err = m.ReserveAuthBlindToken(t.Context(), cashu.AuthProof{Id: meltEventKeysetId, C: proofs[0].C, Secret: "review-auth", Amount: 1})
 				} else {
 					_, err = m.RefreshMeltQuoteState(context.Background(), base.quote.Quote)
 				}
@@ -277,8 +279,8 @@ func TestReviewMeltSnapshotRetainsMatchingRefreshedChange(t *testing.T) {
 	if !ok || response.State != cashu.PAID || len(response.Change) != 1 || response.Change[0].Amount != meltEventAmount {
 		t.Fatalf("snapshot lost refreshed change: %+v", response)
 	}
-	if len(snapshot.Melt) != 0 || len(db.quote.Change) != 0 || len(m.meltOperations) != 0 {
-		t.Fatal("change was replayed, persisted, or leaked operation tracking")
+	if len(snapshot.Melt) != 0 || len(db.quote.Change) != 1 || len(m.meltOperations) != 0 {
+		t.Fatal("expected durable change without replay or leaked operation tracking")
 	}
 	observer.RemoveWatch("change")
 }
@@ -291,6 +293,7 @@ func TestReviewMeltSnapshotDoesNotAttachChangeToDifferentSettlement(t *testing.T
 	db.afterCommit = func() {
 		if base.quote.State == cashu.PAID {
 			base.quote.PaymentPreimage = "different-settlement"
+			base.quote.Change = nil
 			db.afterCommit = nil
 		}
 	}
@@ -334,7 +337,7 @@ func TestReviewSameReservationUpdateDoesNotInvalidateSettlement(t *testing.T) {
 	m.transitionMu.Lock()
 	tx, err := db.GetTx(context.Background())
 	if err == nil {
-		err = db.ChangeMeltRequestState(tx, request.Quote, cashu.PENDING, false, 1)
+		err = db.ChangeMeltRequestState(context.Background(), tx, request.Quote, cashu.PENDING, false, 1)
 	}
 	if err == nil {
 		err = db.Commit(context.Background(), tx)
