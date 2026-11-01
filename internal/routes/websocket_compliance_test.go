@@ -29,8 +29,8 @@ func (websocketComplianceDB) GetProofsFromSecretCurve(context.Context, pgx.Tx, [
 func newWebsocketComplianceServer(t *testing.T) (func() *websocket.Conn, *m.Mint) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	observer := &m.Observer{Proofs: map[string][]m.ProofWatchChannel{}, MintQuote: map[string][]m.MintQuoteChannel{}, MeltQuote: map[string][]m.MeltQuoteChannel{}} //nolint:exhaustruct // Other observer maps are unrelated to websocket subscriptions.
-	mint := &m.Mint{MintDB: websocketComplianceDB{}, Observer: observer}                                                                                            //nolint:exhaustruct // Only the database and observer are used by these route tests.
+	observer := &m.Observer{Proofs: map[string][]m.ProofWatchChannel{}, MintQuote: map[string][]m.MintQuoteChannel{}, MeltQuote: map[string][]m.MeltQuoteChannel{}} //nolint:exhaustruct_v5 // Other observer maps are unrelated to websocket subscriptions.
+	mint := &m.Mint{MintDB: websocketComplianceDB{}, Observer: observer}                                                                                            //nolint:exhaustruct_v5 // Only the database and observer are used by these route tests.
 	router := gin.New()
 	v1WebSocketRoute(router, mint)
 	server := httptest.NewServer(router)

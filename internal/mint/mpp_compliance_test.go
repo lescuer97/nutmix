@@ -44,24 +44,24 @@ func (b *mppComplianceBackend) QueryFees(_ string, _ *zpay32.Invoice, mpp bool, 
 func (b *mppComplianceBackend) PayInvoice(_ cashu.MeltRequestDB, _ *zpay32.Invoice, _ cashu.Amount, mpp bool, amount cashu.Amount) (lightning.PaymentResponse, error) {
 	b.payments++
 	b.paidAmount, b.paidMPP = amount, mpp
-	return lightning.PaymentResponse{ //nolint:exhaustruct // Only the state and fee are asserted by the tests.
+	return lightning.PaymentResponse{ //nolint:exhaustruct_v5 // Only the state and fee are asserted by the tests.
 		PaymentState: lightning.SETTLED,
 		PaidFee:      cashu.NewAmount(cashu.Sat, 0),
 	}, nil
 }
 
 func newMPPBackend(activeMPP bool) *mppComplianceBackend {
-	return &mppComplianceBackend{ //nolint:exhaustruct // Only the embedded network and MPP support matter.
-		FakeWallet: lightning.FakeWallet{Network: chaincfg.RegressionNetParams}, //nolint:exhaustruct // Only the network is needed.
+	return &mppComplianceBackend{ //nolint:exhaustruct_v5 // Only the embedded network and MPP support matter.
+		FakeWallet: lightning.FakeWallet{Network: chaincfg.RegressionNetParams}, //nolint:exhaustruct_v5 // Only the network is needed.
 		activeMPP:  activeMPP,
 	}
 }
 
 func newMPPMint(backend lightning.LightningBackend, db *mockdb.MockDB, limit *int) *Mint {
-	return &Mint{ //nolint:exhaustruct // Only the dependencies used by the melt quote path matter.
+	return &Mint{ //nolint:exhaustruct_v5 // Only the dependencies used by the melt quote path matter.
 		LightningBackend: backend,
 		MintDB:           db,
-		Config:           utils.Config{PEG_OUT_LIMIT_SATS: limit}, //nolint:exhaustruct // Only the peg-out limit matters.
+		Config:           utils.Config{PEG_OUT_LIMIT_SATS: limit}, //nolint:exhaustruct_v5 // Only the peg-out limit matters.
 	}
 }
 
@@ -102,7 +102,7 @@ func TestMPPMillisatoshisToUnitKeepsMillisatoshisExact(t *testing.T) {
 func TestCreateMeltQuoteMPPKeepsExactMillisatoshis(t *testing.T) {
 	ctx := context.Background()
 	backend := newMPPBackend(true)
-	db := &mockdb.MockDB{} //nolint:exhaustruct // Empty store is the fixture.
+	db := &mockdb.MockDB{} //nolint:exhaustruct_v5 // Empty store is the fixture.
 	m := newMPPMint(backend, db, nil)
 
 	body := []byte(fmt.Sprintf(`{"request":%q,"unit":"sat","options":{"mpp":{"amount":50001}}}`, RegtestRequest))
@@ -142,7 +142,7 @@ func TestCreateMeltQuoteMPPKeepsExactMillisatoshis(t *testing.T) {
 	// Simulate the later melt execution reading the quote back from the store:
 	// the payment must carry the exact millisatoshi principal.
 	stored.State = cashu.PENDING
-	final, _, err := m.attemptBolt11MeltPayment(ctx, cashu.PostMeltBolt11Request{Quote: stored.Quote}, stored) //nolint:exhaustruct // Only the quote is needed.
+	final, _, err := m.attemptBolt11MeltPayment(ctx, cashu.PostMeltBolt11Request{Quote: stored.Quote}, stored) //nolint:exhaustruct_v5 // Only the quote is needed.
 	if err != nil {
 		t.Fatalf("attemptBolt11MeltPayment: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestCreateMeltQuoteMPPBoundaries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := newMPPBackend(true)
-			db := &mockdb.MockDB{} //nolint:exhaustruct // Empty store is the fixture.
+			db := &mockdb.MockDB{} //nolint:exhaustruct_v5 // Empty store is the fixture.
 			m := newMPPMint(backend, db, nil)
 			request := cashu.PostMeltQuoteBolt11Request{
 				Request: RegtestRequest,
@@ -196,7 +196,7 @@ func TestCreateMeltQuoteMPPRejectsInvalidAmounts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := newMPPBackend(tc.active)
-			db := &mockdb.MockDB{} //nolint:exhaustruct // Empty store is the fixture.
+			db := &mockdb.MockDB{} //nolint:exhaustruct_v5 // Empty store is the fixture.
 			m := newMPPMint(backend, db, nil)
 			request := cashu.PostMeltQuoteBolt11Request{
 				Request: RegtestRequest,
@@ -234,7 +234,7 @@ func TestCreateMeltQuoteMPPPegOutLimitUsesRequestedAmount(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := newMPPBackend(true)
-			db := &mockdb.MockDB{} //nolint:exhaustruct // Empty store is the fixture.
+			db := &mockdb.MockDB{} //nolint:exhaustruct_v5 // Empty store is the fixture.
 			m := newMPPMint(backend, db, &limit)
 			request := cashu.PostMeltQuoteBolt11Request{
 				Options: cashu.PostMeltQuoteBolt11Options{Mpp: nil},
@@ -276,10 +276,10 @@ func TestCreateMeltQuoteMPPPegOutLimitUsesRequestedAmount(t *testing.T) {
 func TestAttemptMeltPaymentLegacyMPPFallsBackToRecordedAmount(t *testing.T) {
 	ctx := context.Background()
 	backend := newMPPBackend(true)
-	db := &mockdb.MockDB{} //nolint:exhaustruct // Empty store is the fixture.
+	db := &mockdb.MockDB{} //nolint:exhaustruct_v5 // Empty store is the fixture.
 	m := newMPPMint(backend, db, nil)
 
-	legacy := cashu.MeltRequestDB{ //nolint:exhaustruct // Only the fields used by the payment path matter.
+	legacy := cashu.MeltRequestDB{ //nolint:exhaustruct_v5 // Only the fields used by the payment path matter.
 		Quote:   "legacy-mpp-quote",
 		Request: RegtestRequest,
 		Unit:    cashu.Sat.String(),
@@ -291,7 +291,7 @@ func TestAttemptMeltPaymentLegacyMPPFallsBackToRecordedAmount(t *testing.T) {
 		t.Fatalf("legacy fixture amount_msat = %d, want 0 sentinel", legacy.AmountMsat)
 	}
 
-	_, _, err := m.attemptBolt11MeltPayment(ctx, cashu.PostMeltBolt11Request{Quote: legacy.Quote}, legacy) //nolint:exhaustruct // Only the quote is needed.
+	_, _, err := m.attemptBolt11MeltPayment(ctx, cashu.PostMeltBolt11Request{Quote: legacy.Quote}, legacy) //nolint:exhaustruct_v5 // Only the quote is needed.
 	if err != nil {
 		t.Fatalf("attemptBolt11MeltPayment: %v", err)
 	}

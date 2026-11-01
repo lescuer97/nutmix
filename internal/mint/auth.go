@@ -54,7 +54,7 @@ func (m *Mint) verifyClams(ctx context.Context, clams cashu.AuthClams) error {
 }
 
 func (m *Mint) VerifyAuthClearToken(ctx context.Context, token string) error {
-	verifier := m.OICDClient.Verifier(&oidc.Config{ClientID: m.Config.MINT_AUTH_OICD_CLIENT_ID, Now: time.Now, SkipClientIDCheck: true}) //nolint:exhaustruct
+	verifier := m.OICDClient.Verifier(&oidc.Config{ClientID: m.Config.MINT_AUTH_OICD_CLIENT_ID, Now: time.Now, SkipClientIDCheck: true}) //nolint:exhaustruct_v5
 
 	idToken, err := verifier.Verify(ctx, token)
 	if err != nil {
@@ -86,7 +86,7 @@ func (m *Mint) VerifyAuthClearToken(ctx context.Context, token string) error {
 	if claims.Sub == "" {
 		return cashu.ErrInvalidAuthToken
 	}
-	err = m.verifyClams(ctx, cashu.AuthClams{Sub: claims.Sub}) //nolint:exhaustruct
+	err = m.verifyClams(ctx, cashu.AuthClams{Sub: claims.Sub}) //nolint:exhaustruct_v5
 	if err != nil {
 		return fmt.Errorf("m.verifyClams(clams). %w", err)
 	}

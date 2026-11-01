@@ -19,7 +19,7 @@ func TestSaveAndGetMeltRequestPreservesExactAmountMsat(t *testing.T) {
 	since := time.Unix(1700000000, 0)
 	now := since.Unix()
 
-	quote := cashu.MeltRequestDB{ //nolint:exhaustruct // Only persisted fields relevant to the assertion are set.
+	quote := cashu.MeltRequestDB{ //nolint:exhaustruct_v5 // Only persisted fields relevant to the assertion are set.
 		PaymentPreimage: "",
 		Quote:           "mpp-exact-quote",
 		Request:         "lnbc-mpp-exact",
@@ -63,7 +63,7 @@ func TestMeltRequestAmountMsatUpperBounds(t *testing.T) {
 		{"max-uint64", math.MaxUint64},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			quote := cashu.MeltRequestDB{ //nolint:exhaustruct // Only fields relevant to this round trip are set.
+			quote := cashu.MeltRequestDB{ //nolint:exhaustruct_v5 // Only fields relevant to this round trip are set.
 				Quote: tc.name, Request: "lnbc-" + tc.name, Unit: cashu.Sat.String(),
 				State: cashu.UNPAID, Mpp: true, AmountMsat: tc.msat,
 				// Isolate amount_msat: the separate satoshi amount column is int4.

@@ -52,7 +52,7 @@ func TestTransitionPaidPublicationPrecedesIssuance(t *testing.T) {
 			events := make(chan cashu.MintRequestDB, 8)
 			observer.AddMintWatch(quote.Quote, MintQuoteChannel{Channel: events, SubId: "test"})
 			m := newEventMint(db, newMeltEventSuccessBackend(), &observer)
-			m.Signer = &swapEventSigner{} //nolint:exhaustruct // Output-free signing needs no keysets.
+			m.Signer = &swapEventSigner{} //nolint:exhaustruct_v5 // Output-free signing needs no keysets.
 			first := make(chan error, 1)
 			proof := newMeltEventProof(t)
 			go func() {
@@ -165,7 +165,7 @@ type paymentBarrierBackend struct {
 func (b paymentBarrierBackend) PayInvoice(cashu.MeltRequestDB, *zpay32.Invoice, cashu.Amount, bool, cashu.Amount) (lightning.PaymentResponse, error) {
 	close(b.paying)
 	<-b.release
-	return lightning.PaymentResponse{PaymentState: lightning.PENDING, CheckingId: "late-checking-id", PaidFee: cashu.NewAmount(cashu.Sat, 0)}, nil //nolint:exhaustruct // This delayed response has no settlement data.
+	return lightning.PaymentResponse{PaymentState: lightning.PENDING, CheckingId: "late-checking-id", PaidFee: cashu.NewAmount(cashu.Sat, 0)}, nil //nolint:exhaustruct_v5 // This delayed response has no settlement data.
 }
 
 func TestTransitionStalePaymentResultDoesNotOverwriteCompletion(t *testing.T) {
@@ -221,7 +221,7 @@ func TestTransitionIssuedPublicationNilObserverAndFailedCommit(t *testing.T) {
 			events := make(chan cashu.MintRequestDB, 1)
 			observer.AddMintWatch(quote.Quote, MintQuoteChannel{Channel: events, SubId: "test"})
 			m := newEventMint(db, newMeltEventSuccessBackend(), &observer)
-			m.Signer = &swapEventSigner{} //nolint:exhaustruct // Output-free signing needs no keysets.
+			m.Signer = &swapEventSigner{} //nolint:exhaustruct_v5 // Output-free signing needs no keysets.
 			if fail {
 				db.commitErrAt = 1
 			} else {

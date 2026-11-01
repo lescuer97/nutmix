@@ -76,8 +76,8 @@ func TestSubscriptionSnapshotOrdersConcurrentWriter(t *testing.T) {
 				proofs.SetPendingAndQuoteRef(db.quote.Quote)
 				db.proofs[proof.Y.ToHex()] = proofs[0]
 				observer := newObserverForTest()
-				m := newEventMint(db, reviewBackend{meltEventBackend: newMeltEventSuccessBackend(), check: func() lightning.PaymentStatus { return lightning.PENDING }}, &observer)
-				m.Signer = &swapEventSigner{} //nolint:exhaustruct // Output-free signing needs no keysets.
+				m := newEventMint(db, reviewBackend{meltEventBackend: newMeltEventSuccessBackend(), pay: nil, check: func() lightning.PaymentStatus { return lightning.PENDING }}, &observer)
+				m.Signer = &swapEventSigner{} //nolint:exhaustruct_v5 // Output-free signing needs no keysets.
 				filters := []string{quote.Quote, "second-mint"}
 				switch kind {
 				case cashu.ProofStateWs:

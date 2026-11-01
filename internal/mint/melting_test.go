@@ -1,4 +1,4 @@
-//nolint:exhaustruct // Tests use focused fixtures with only relevant fields.
+//nolint:exhaustruct_v5 // Tests use focused fixtures with only relevant fields.
 package mint
 
 import (
@@ -119,18 +119,18 @@ func TestMeltSettlementReconciliationRejectsMixedProofStates(t *testing.T) {
 }
 
 func TestValidateBolt11MeltInputsRejectsAggregateOverflow(t *testing.T) {
-	mint := Mint{}                                                                                      //nolint:exhaustruct // overflow is rejected before dependencies are used
-	request := cashu.PostMeltBolt11Request{Inputs: cashu.Proofs{{Amount: math.MaxUint64}, {Amount: 1}}} //nolint:exhaustruct // only inputs matter
+	mint := Mint{}                                                                                      //nolint:exhaustruct_v5 // overflow is rejected before dependencies are used
+	request := cashu.PostMeltBolt11Request{Inputs: cashu.Proofs{{Amount: math.MaxUint64}, {Amount: 1}}} //nolint:exhaustruct_v5 // only inputs matter
 
-	_, err := mint.validateBolt11MeltInputs(request, cashu.MeltRequestDB{}) //nolint:exhaustruct // quote is unused before rejection
+	_, err := mint.validateBolt11MeltInputs(request, cashu.MeltRequestDB{}) //nolint:exhaustruct_v5 // quote is unused before rejection
 	if !errors.Is(err, cashu.ErrNotEnoughtProofs) || !errors.Is(err, cashu.ErrAmountOverflow) {
 		t.Fatalf("validateBolt11MeltInputs() error = %v, want insufficient proofs amount overflow", err)
 	}
 }
 
 func TestValidateBolt11MeltInputsExpiredQuoteErrors(t *testing.T) {
-	mint := Mint{}                           //nolint:exhaustruct // quote state errors are returned before dependencies are used
-	request := cashu.PostMeltBolt11Request{} //nolint:exhaustruct // empty inputs confirm state errors take precedence
+	mint := Mint{}                           //nolint:exhaustruct_v5 // quote state errors are returned before dependencies are used
+	request := cashu.PostMeltBolt11Request{} //nolint:exhaustruct_v5 // empty inputs confirm state errors take precedence
 	expiredAt := time.Now().Unix() - 1
 
 	for _, test := range []struct {
@@ -140,17 +140,17 @@ func TestValidateBolt11MeltInputsExpiredQuoteErrors(t *testing.T) {
 	}{
 		{
 			name:  "expired before inputs",
-			quote: cashu.MeltRequestDB{Expiry: expiredAt}, //nolint:exhaustruct
+			quote: cashu.MeltRequestDB{Expiry: expiredAt}, //nolint:exhaustruct_v5
 			want:  cashu.ErrQuoteExpired,
 		},
 		{
 			name:  "pending",
-			quote: cashu.MeltRequestDB{Expiry: expiredAt, State: cashu.PENDING}, //nolint:exhaustruct
+			quote: cashu.MeltRequestDB{Expiry: expiredAt, State: cashu.PENDING}, //nolint:exhaustruct_v5
 			want:  cashu.ErrQuoteIsPending,
 		},
 		{
 			name:  "paid",
-			quote: cashu.MeltRequestDB{Expiry: expiredAt, Melted: true}, //nolint:exhaustruct
+			quote: cashu.MeltRequestDB{Expiry: expiredAt, Melted: true}, //nolint:exhaustruct_v5
 			want:  cashu.ErrMeltAlreadyPaid,
 		},
 	} {
@@ -164,10 +164,10 @@ func TestValidateBolt11MeltInputsExpiredQuoteErrors(t *testing.T) {
 }
 
 func TestReserveMeltInputsRejectsExpiredReloadedQuote(t *testing.T) {
-	quote := cashu.MeltRequestDB{Quote: "expired-quote", Expiry: time.Now().Unix() - 1} //nolint:exhaustruct // only lookup and expiry matter
-	db := &mockdb.MockDB{MeltRequest: []cashu.MeltRequestDB{quote}}                     //nolint:exhaustruct
-	mint := Mint{MintDB: db}                                                            //nolint:exhaustruct // expiry is rejected before proof dependencies are used
-	request := cashu.PostMeltBolt11Request{Quote: quote.Quote}                          //nolint:exhaustruct // no proofs are processed after rejection
+	quote := cashu.MeltRequestDB{Quote: "expired-quote", Expiry: time.Now().Unix() - 1} //nolint:exhaustruct_v5 // only lookup and expiry matter
+	db := &mockdb.MockDB{MeltRequest: []cashu.MeltRequestDB{quote}}                     //nolint:exhaustruct_v5
+	mint := Mint{MintDB: db}                                                            //nolint:exhaustruct_v5 // expiry is rejected before proof dependencies are used
+	request := cashu.PostMeltBolt11Request{Quote: quote.Quote}                          //nolint:exhaustruct_v5 // no proofs are processed after rejection
 
 	_, err := mint.reserveMeltInputsAndMarkPending(context.Background(), request)
 	if !errors.Is(err, cashu.ErrQuoteExpired) {
@@ -179,10 +179,10 @@ func TestReserveMeltInputsRejectsExpiredReloadedQuote(t *testing.T) {
 }
 
 func TestValidateBolt11MeltInputsRejectsRequiredTotalOverflow(t *testing.T) {
-	keyset := cashu.BasicKeysetResponse{Id: "keyset", Unit: cashu.Sat.String()}                                               //nolint:exhaustruct // only ID and unit matter
-	mint := Mint{Signer: fixedKeysetSigner{keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{keyset}}}} //nolint:exhaustruct // only signer is reached
-	request := cashu.PostMeltBolt11Request{Inputs: cashu.Proofs{{Id: keyset.Id, Amount: math.MaxUint64}}}                     //nolint:exhaustruct // only inputs matter
-	quote := cashu.MeltRequestDB{Amount: math.MaxUint64, FeeReserve: 1}                                                       //nolint:exhaustruct // only required totals matter
+	keyset := cashu.BasicKeysetResponse{Id: "keyset", Unit: cashu.Sat.String()}                                               //nolint:exhaustruct_v5 // only ID and unit matter
+	mint := Mint{Signer: fixedKeysetSigner{keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{keyset}}}} //nolint:exhaustruct_v5 // only signer is reached
+	request := cashu.PostMeltBolt11Request{Inputs: cashu.Proofs{{Id: keyset.Id, Amount: math.MaxUint64}}}                     //nolint:exhaustruct_v5 // only inputs matter
+	quote := cashu.MeltRequestDB{Amount: math.MaxUint64, FeeReserve: 1}                                                       //nolint:exhaustruct_v5 // only required totals matter
 
 	_, err := mint.validateBolt11MeltInputs(request, quote)
 	if !errors.Is(err, cashu.ErrNotEnoughtProofs) || !errors.Is(err, cashu.ErrAmountOverflow) {
@@ -221,7 +221,7 @@ func makeAmountlessRegtestInvoice(t *testing.T) string {
 }
 
 func TestValidateBolt11MeltQuoteRejectsAmountlessInvoice(t *testing.T) {
-	mint := Mint{ //nolint:exhaustruct // test only needs the LightningBackend; Config has 30+ fields
+	mint := Mint{ //nolint:exhaustruct_v5 // test only needs the LightningBackend; Config has 30+ fields
 		LightningBackend: lightning.FakeWallet{UnpurposeErrors: nil, Network: chaincfg.RegressionNetParams, InvoiceFee: 0, NodeStatus: lightning.ONLINE_STATUS},
 	}
 
@@ -241,12 +241,12 @@ func TestValidateBolt11MeltQuoteRejectsAmountlessInvoice(t *testing.T) {
 }
 
 func TestReconcilePendingMeltQuotesIgnoresStrikeEndOfLife(t *testing.T) {
-	quote := cashu.MeltRequestDB{ //nolint:exhaustruct // Only reconciliation fields are relevant.
+	quote := cashu.MeltRequestDB{ //nolint:exhaustruct_v5 // Only reconciliation fields are relevant.
 		Quote: "legacy-pending", Request: RegtestRequest, State: cashu.PENDING,
 		Unit: cashu.Sat.String(), CheckingId: "legacy-checking-id",
 	}
-	db := &mockdb.MockDB{MeltRequest: []cashu.MeltRequestDB{quote}}                                     //nolint:exhaustruct
-	mint := Mint{MintDB: db, LightningBackend: lightning.Strike{Network: chaincfg.RegressionNetParams}} //nolint:exhaustruct
+	db := &mockdb.MockDB{MeltRequest: []cashu.MeltRequestDB{quote}}                                     //nolint:exhaustruct_v5
+	mint := Mint{MintDB: db, LightningBackend: lightning.Strike{Network: chaincfg.RegressionNetParams}} //nolint:exhaustruct_v5
 
 	if err := mint.ReconcilePendingMeltQuotes(context.Background()); err != nil {
 		t.Fatalf("ReconcilePendingMeltQuotes: %v", err)

@@ -1,4 +1,4 @@
-//nolint:exhaustruct // Test fixtures intentionally specify only relevant fields.
+//nolint:exhaustruct_v5 // Test fixtures intentionally specify only relevant fields.
 package middleware
 
 import (
