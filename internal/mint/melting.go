@@ -56,19 +56,38 @@ func (m *Mint) createAndStoreBolt11MeltQuote(ctx context.Context, meltRequest ca
 	checkingId := quoteId
 	amountToSend := requestData.Amount
 	if !requestData.Internal {
-		feesResponse, err := m.LightningBackend.QueryFees(meltRequest.Request, requestData.invoice, requestData.Internal, requestData.Amount)
+		// MPP queries must use the exact millisatoshi partial amount and
+		// report MPP to the backend, while a plain external melt keeps its
+		// existing unit-based amount and false MPP flag.
+		queryAmount := requestData.Amount
+		if requestData.Mpp {
+			queryAmount = cashu.NewAmount(cashu.Msat, requestData.AmountMsat)
+		}
+		feesResponse, err := m.LightningBackend.QueryFees(meltRequest.Request, requestData.invoice, requestData.Mpp, queryAmount)
 		if err != nil {
 			return cashu.MeltRequestDB{}, fmt.Errorf("m.LightningBackend.QueryFees. %w", err)
 		}
 		checkingId = feesResponse.CheckingId
 		queryFee = feesResponse.Fees.Amount
 		amountToSend = feesResponse.AmountToSend
+		if requestData.Mpp {
+			// The backend reports the MPP fee in millisatoshis. Convert it
+			// to the quote unit for storage; the existing +1 reserve below
+			// keeps the floored sub-satoshi remainder covered.
+			if err := queryFeeToUnit(&queryFee, feesResponse.Fees.Unit, requestData.Unit); err != nil {
+				return cashu.MeltRequestDB{}, fmt.Errorf("queryFeeToUnit. %w", err)
+			}
+			// Preserve the exact partial principal instead of trusting the
+			// backend's rounded AmountToSend.
+			amountToSend = requestData.Amount
+		}
 	}
 	if queryFee == math.MaxUint64 {
 		return cashu.MeltRequestDB{}, cashu.ErrAmountOverflow
 	}
 	dbRequest := cashu.MeltRequestDB{
 		Amount:          amountToSend.Amount,
+		AmountMsat:      requestData.AmountMsat,
 		Quote:           quoteId,
 		Request:         meltRequest.Request,
 		Unit:            requestData.Unit.String(),
@@ -111,11 +130,44 @@ func (m *Mint) createAndStoreBolt11MeltQuote(ctx context.Context, meltRequest ca
 }
 
 type bolt11MeltReqData struct {
-	invoice  *zpay32.Invoice
-	Amount   cashu.Amount
-	Unit     cashu.Unit
-	Internal bool
-	Mpp      bool
+	invoice    *zpay32.Invoice
+	Amount     cashu.Amount
+	Unit       cashu.Unit
+	AmountMsat uint64
+	Internal   bool
+	Mpp        bool
+}
+
+// queryFeeToUnit converts a lightning fee from the unit the backend reported it
+// in into the quote unit so it can be stored and reserved. It relies on the
+// existing Amount.To conversion (which floors millisatoshis to satoshis); the
+// melt quote's +1 fee reserve covers the floored remainder.
+func queryFeeToUnit(fee *uint64, from, to cashu.Unit) error {
+	a := cashu.NewAmount(from, *fee)
+	if err := a.To(to); err != nil {
+		return err
+	}
+	*fee = a.Amount
+	return nil
+}
+
+// millisatoshisToUnit converts a millisatoshi amount into the quote unit. For
+// satoshi quotes a sub-satoshi remainder is rounded up so the principal is never
+// understated, while the exact millisatoshi value is preserved separately in
+// MeltRequestDB.AmountMsat. Other units use the regular Amount conversion.
+func millisatoshisToUnit(amount uint64, unit cashu.Unit) (cashu.Amount, error) {
+	if unit == cashu.Sat {
+		sats := amount / 1000
+		if amount%1000 != 0 {
+			sats++
+		}
+		return cashu.NewAmount(cashu.Sat, sats), nil
+	}
+	a := cashu.NewAmount(cashu.Msat, amount)
+	if err := a.To(unit); err != nil {
+		return cashu.Amount{}, err
+	}
+	return a, nil
 }
 
 func (m *Mint) validateBolt11MeltQuoteRequest(ctx context.Context, meltRequest cashu.PostMeltQuoteBolt11Request) (bolt11MeltReqData, error) {
@@ -136,27 +188,36 @@ func (m *Mint) validateBolt11MeltQuoteRequest(ctx context.Context, meltRequest c
 		return bolt11MeltReqData{}, cashu.ErrAmountlessInvoiceNotSupported
 	}
 
-	if m.Config.PEG_OUT_LIMIT_SATS != nil {
-		if int64(*invoice.MilliSat) > (int64(*m.Config.PEG_OUT_LIMIT_SATS) * 1000) {
-			return bolt11MeltReqData{}, cashu.ErrAmountOutsideLimit
-		}
-	}
 	invoiceAmountMilisats := uint64(*invoice.MilliSat)
+
+	// NUT-15 options.mpp.amount is always millisatoshis, independent of the
+	// quote unit. A present options.mpp object with a missing or zero amount is
+	// invalid, and a partial amount can never exceed the invoice total.
+	mppMsat, suppliedMpp := meltRequest.MppAmountMsat()
+	if suppliedMpp && (mppMsat == 0 || mppMsat > invoiceAmountMilisats) {
+		return bolt11MeltReqData{}, fmt.Errorf("invalid mpp amount")
+	}
+
+	// Keep the existing non-MPP principal conversion (floored for sat) and
+	// only round a partial MPP principal up. The exact millisatoshi value is
+	// carried separately for the lightning backend and persistence.
 	cashuAmount := cashu.NewAmount(cashu.Msat, invoiceAmountMilisats)
 	err = cashuAmount.To(unit)
 	if err != nil {
 		return bolt11MeltReqData{}, fmt.Errorf("cashuAmount.To. %w ", err)
 	}
-	isMpp := false
-	mppAmount := cashu.NewAmount(unit, meltRequest.IsMpp())
 
-	// if mpp is valid than change amount to mpp amount
-	if mppAmount.Amount != 0 {
-		if mppAmount.Amount > cashuAmount.Amount {
-			return bolt11MeltReqData{}, fmt.Errorf("mpp amount is bigger than the invoice")
-		}
+	isMpp := false
+	requestedMsat := invoiceAmountMilisats
+	amountMsat := uint64(0)
+	if suppliedMpp {
 		isMpp = true
-		cashuAmount = mppAmount
+		requestedMsat = mppMsat
+		amountMsat = mppMsat
+		cashuAmount, err = millisatoshisToUnit(mppMsat, unit)
+		if err != nil {
+			return bolt11MeltReqData{}, fmt.Errorf("millisatoshisToUnit. %w ", err)
+		}
 		if !m.LightningBackend.ActiveMPP() {
 			// TODO: Add error code multi path payments being not allowed
 			return bolt11MeltReqData{}, fmt.Errorf("mpp not supported")
@@ -171,7 +232,22 @@ func (m *Mint) validateBolt11MeltQuoteRequest(ctx context.Context, meltRequest c
 		return bolt11MeltReqData{}, fmt.Errorf("mpp is not allowed")
 	}
 
-	return bolt11MeltReqData{Internal: isInternal, Mpp: isMpp, Amount: cashuAmount, Unit: unit, invoice: invoice}, nil
+	// The operator peg-out limit applies to the amount actually requested: the
+	// partial MPP principal when present, otherwise the whole invoice. Compare
+	// in satoshis, rounded up, and treat a negative configured limit as a
+	// rejection instead of wrapping it into an enormous unsigned bound.
+	if m.Config.PEG_OUT_LIMIT_SATS != nil {
+		requestedSats, err := millisatoshisToUnit(requestedMsat, cashu.Sat)
+		if err != nil {
+			return bolt11MeltReqData{}, fmt.Errorf("millisatoshisToUnit. %w ", err)
+		}
+		limit := *m.Config.PEG_OUT_LIMIT_SATS
+		if limit < 0 || requestedSats.Amount > uint64(limit) {
+			return bolt11MeltReqData{}, cashu.ErrAmountOutsideLimit
+		}
+	}
+
+	return bolt11MeltReqData{Internal: isInternal, Mpp: isMpp, Amount: cashuAmount, AmountMsat: amountMsat, Unit: unit, invoice: invoice}, nil
 }
 
 func (m *Mint) settleIfInternalMelt(tx pgx.Tx, meltQuote cashu.MeltRequestDB) (cashu.MeltRequestDB, error) {
@@ -641,6 +717,13 @@ func (m *Mint) attemptBolt11MeltPayment(ctx context.Context, meltRequest cashu.P
 		return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("cashu.UnitFromString(quote.Unit). %w", err)
 	}
 	amount := cashu.NewAmount(unit, quote.Amount)
+	// A new MPP quote stores the exact millisatoshi principal. Legacy MPP rows
+	// (and every non-MPP row) have AmountMsat == 0, so fall back to the recorded
+	// Amount in the quote unit to preserve its original meaning rather than
+	// sending a zero or rounding the fraction away.
+	if quote.Mpp && quote.AmountMsat > 0 {
+		amount = cashu.NewAmount(cashu.Msat, quote.AmountMsat)
+	}
 
 	if quote.State != cashu.PAID {
 		// Convert feeReserve to Amount for the lightning backend

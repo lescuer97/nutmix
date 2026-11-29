@@ -118,6 +118,7 @@ func SetupDataOnDB(mint *Mint) error {
 		CheckingId:      "",
 		Expiry:          now,
 		Amount:          2,
+		AmountMsat:      0,
 		FeeReserve:      2,
 		FeePaid:         0,
 		SeenAt:          time.Now().Unix(),

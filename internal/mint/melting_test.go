@@ -179,6 +179,7 @@ func setupPendingMeltWithChange(t *testing.T, mint *Mint, quoteId string, quoteA
 		CheckingId:      "",
 		Expiry:          now,
 		Amount:          quoteAmount,
+		AmountMsat:      0,
 		FeeReserve:      2,
 		FeePaid:         0,
 		SeenAt:          now,

@@ -505,6 +505,7 @@ func TestSettleIfInternalMeltPersistsMintRequestState(t *testing.T) {
 	}
 	meltQuote := cashu.MeltRequestDB{
 		Amount:          amount,
+		AmountMsat:      0,
 		Quote:           "internal-melt-quote",
 		Request:         RegtestRequest,
 		Unit:            cashu.Sat.String(),
@@ -597,6 +598,7 @@ func TestReserveMeltInputsAndMarkPendingPersistsProofQuoteReference(t *testing.T
 
 	meltQuote := cashu.MeltRequestDB{
 		Amount:          2,
+		AmountMsat:      0,
 		Quote:           "pending-proof-quote",
 		Request:         RegtestRequest,
 		Unit:            cashu.Sat.String(),
@@ -886,6 +888,7 @@ func TestBolt11MeltSendsSuccessEvents(t *testing.T) {
 	}
 	meltQuote := cashu.MeltRequestDB{
 		Amount:          mintAmount,
+		AmountMsat:      0,
 		Quote:           "success-event-melt-quote",
 		Request:         RegtestRequest,
 		Unit:            cashu.Sat.String(),

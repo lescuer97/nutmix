@@ -1,0 +1,118 @@
+package postgresql
+
+import (
+	"testing"
+	"time"
+
+	"github.com/lescuer97/nutmix/api/cashu"
+)
+
+// TestSaveAndGetMeltRequestPreservesExactAmountMsat is the persisted-DB
+// counterpart of the mint-level MPP test: the exact millisatoshi partial amount
+// must survive a real PostgreSQL round trip through the numeric(20, 0) column,
+// while the satoshi principal stays the rounded-up value.
+func TestSaveAndGetMeltRequestPreservesExactAmountMsat(t *testing.T) {
+	db, ctx := setupTestDB(t)
+	now := time.Now().Unix()
+
+	quote := cashu.MeltRequestDB{ //nolint:exhaustruct // Only persisted fields relevant to the assertion are set.
+		PaymentPreimage: "",
+		Quote:           "mpp-exact-quote",
+		Request:         "lnbc-mpp-exact",
+		Unit:            cashu.Sat.String(),
+		State:           cashu.UNPAID,
+		CheckingId:      "mpp-checking",
+		Expiry:          now + 900,
+		SeenAt:          now,
+		Amount:          51,
+		AmountMsat:      50001,
+		FeeReserve:      2,
+		FeePaid:         0,
+		Melted:          false,
+		Mpp:             true,
+	}
+
+	tx, err := db.GetTx(ctx)
+	if err != nil {
+		t.Fatalf("GetTx: %v", err)
+	}
+	if err := db.SaveMeltRequest(tx, quote); err != nil {
+		t.Fatalf("SaveMeltRequest: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	readTx, err := db.GetTx(ctx)
+	if err != nil {
+		t.Fatalf("GetTx: %v", err)
+	}
+	defer func() { _ = readTx.Rollback(ctx) }()
+
+	stored, err := db.GetMeltRequestById(readTx, quote.Quote)
+	if err != nil {
+		t.Fatalf("GetMeltRequestById: %v", err)
+	}
+	if stored.AmountMsat != 50001 {
+		t.Errorf("stored amount_msat = %d, want 50001", stored.AmountMsat)
+	}
+	if stored.Amount != 51 {
+		t.Errorf("stored amount = %d, want 51", stored.Amount)
+	}
+	if !stored.Mpp {
+		t.Errorf("stored mpp = false, want true")
+	}
+
+	byState, err := db.GetMeltQuotesByState(cashu.UNPAID)
+	if err != nil {
+		t.Fatalf("GetMeltQuotesByState: %v", err)
+	}
+	if len(byState) != 1 || byState[0].AmountMsat != 50001 {
+		t.Fatalf("GetMeltQuotesByState amount_msat mismatch: %+v", byState)
+	}
+}
+
+// TestLegacyMeltRequestAmountMsatDefaultsToZero documents the migration
+// behaviour for quotes that existed before amount_msat was added: the column
+// defaults to 0, the recorded Amount is unchanged, and the zero sentinel tells
+// the payment path to fall back to the stored unit amount rather than infer a
+// fraction that was never persisted.
+func TestLegacyMeltRequestAmountMsatDefaultsToZero(t *testing.T) {
+	db, ctx := setupTestDB(t)
+	now := time.Now().Unix()
+
+	// Insert as a pre-migration row would look: no amount_msat value supplied.
+	tx, err := db.GetTx(ctx)
+	if err != nil {
+		t.Fatalf("GetTx: %v", err)
+	}
+	_, err = tx.Exec(ctx,
+		"INSERT INTO melt_request (quote, request, fee_reserve, expiry, unit, amount, melted, state, payment_preimage, seen_at, mpp, fee_paid, checking_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+		"legacy-mpp-quote", "lnbc-legacy", 2, now+900, cashu.Sat.String(), 51, false, cashu.PENDING, "", now, true, 0, "legacy-checking")
+	if err != nil {
+		t.Fatalf("insert legacy melt request: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	readTx, err := db.GetTx(ctx)
+	if err != nil {
+		t.Fatalf("GetTx: %v", err)
+	}
+	defer func() { _ = readTx.Rollback(ctx) }()
+
+	stored, err := db.GetMeltRequestById(readTx, "legacy-mpp-quote")
+	if err != nil {
+		t.Fatalf("GetMeltRequestById: %v", err)
+	}
+	if stored.AmountMsat != 0 {
+		t.Errorf("legacy amount_msat = %d, want 0 sentinel", stored.AmountMsat)
+	}
+	if stored.Amount != 51 {
+		t.Errorf("legacy amount changed to %d, want unchanged 51", stored.Amount)
+	}
+	if !stored.Mpp {
+		t.Errorf("legacy mpp = false, want true")
+	}
+}

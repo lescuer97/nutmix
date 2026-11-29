@@ -29,7 +29,7 @@ func (pql Postgresql) GetMintRequestsByTime(ctx context.Context, since time.Time
 
 func (pql Postgresql) GetMeltRequestsByTime(ctx context.Context, since time.Time) ([]cashu.MeltRequestDB, error) {
 	sinceUnix := since.Unix()
-	rows, err := pql.pool.Query(ctx, "SELECT quote, request, amount, expiry, unit, melted, fee_reserve, state, payment_preimage, seen_at, mpp, fee_paid, checking_id FROM melt_request WHERE seen_at >= $1", sinceUnix)
+	rows, err := pql.pool.Query(ctx, "SELECT quote, request, amount, expiry, unit, melted, fee_reserve, state, payment_preimage, seen_at, mpp, fee_paid, checking_id, amount_msat FROM melt_request WHERE seen_at >= $1", sinceUnix)
 	if err != nil {
 		return nil, fmt.Errorf("error checking for melt requests: %w", err)
 	}
