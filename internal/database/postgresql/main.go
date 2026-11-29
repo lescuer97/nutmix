@@ -19,6 +19,8 @@ var ErrDB = errors.New("ERROR DATABASE")
 
 var DATABASE_URL_ENV = "DATABASE_URL"
 
+const meltRequestColumns = "quote, request, amount, expiry, unit, melted, fee_reserve, state, payment_preimage, seen_at, mpp, fee_paid, checking_id, amount_msat"
+
 type Postgresql struct {
 	pool *pgxpool.Pool
 }
@@ -226,7 +228,7 @@ func (pql Postgresql) GetMintRequestByRequest(tx pgx.Tx, request string) (cashu.
 }
 
 func (pql Postgresql) GetMeltRequestById(tx pgx.Tx, id string) (cashu.MeltRequestDB, error) {
-	rows, err := tx.Query(context.Background(), "SELECT quote, request, amount, expiry, unit, melted, fee_reserve, state, payment_preimage, seen_at, mpp, fee_paid, checking_id, amount_msat  FROM melt_request WHERE quote = $1 FOR UPDATE NOWAIT", id)
+	rows, err := tx.Query(context.Background(), "SELECT "+meltRequestColumns+" FROM melt_request WHERE quote = $1 FOR UPDATE NOWAIT", id)
 	if err != nil {
 		return cashu.MeltRequestDB{}, fmt.Errorf("could not find melt request from id %w", err)
 	}
@@ -242,7 +244,7 @@ func (pql Postgresql) GetMeltRequestById(tx pgx.Tx, id string) (cashu.MeltReques
 }
 
 func (pql Postgresql) GetMeltQuotesByState(state cashu.ACTION_STATE) ([]cashu.MeltRequestDB, error) {
-	rows, err := pql.pool.Query(context.Background(), "SELECT quote, request, amount, expiry, unit, melted, fee_reserve, state, payment_preimage, seen_at, mpp, fee_paid, checking_id, amount_msat  FROM melt_request WHERE state = $1", state)
+	rows, err := pql.pool.Query(context.Background(), "SELECT "+meltRequestColumns+" FROM melt_request WHERE state = $1", state)
 	if err != nil {
 		return nil, fmt.Errorf("could not find melt requests from state %w", err)
 	}

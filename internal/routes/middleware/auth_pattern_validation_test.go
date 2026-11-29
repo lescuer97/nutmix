@@ -14,24 +14,36 @@ func TestAuthMiddlewareEnforcesCanonicalPatternsWithoutMethodRestriction(t *test
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
 		name, method, path, pattern string
-		clear                       bool
+		patterns                    []string
 		wantCode                    int
+		clear                       bool
+		disabled                    bool
 	}{
-		{name: "blind prefix", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "/v1/mint/*", clear: false, wantCode: http.StatusUnauthorized},
-		{name: "blind melt", method: http.MethodPost, path: "/v1/melt/quote/bolt11", pattern: "/v1/melt/*", clear: false, wantCode: http.StatusUnauthorized},
-		{name: "blind PUT remains protected", method: http.MethodPut, path: "/v1/mint/bolt11", pattern: "/v1/mint/*", clear: false, wantCode: http.StatusUnauthorized},
-		{name: "clear prefix", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "/v1/mint/*", clear: true, wantCode: http.StatusUnauthorized},
-		{name: "clear PUT remains protected", method: http.MethodPut, path: "/v1/mint/bolt11", pattern: "/v1/mint/*", clear: true, wantCode: http.StatusUnauthorized},
-		{name: "blind unsupported regex", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "^/v1/(mint|melt)/.*", clear: false, wantCode: http.StatusInternalServerError},
-		{name: "clear unsupported regex", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "^/v1/(mint|melt)/.*", clear: true, wantCode: http.StatusInternalServerError},
+		{name: "blind prefix", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "/v1/mint/*", patterns: nil, wantCode: http.StatusUnauthorized, clear: false, disabled: false},
+		{name: "blind melt", method: http.MethodPost, path: "/v1/melt/quote/bolt11", pattern: "/v1/melt/*", patterns: nil, wantCode: http.StatusUnauthorized, clear: false, disabled: false},
+		{name: "blind PUT remains protected", method: http.MethodPut, path: "/v1/mint/bolt11", pattern: "/v1/mint/*", patterns: nil, wantCode: http.StatusUnauthorized, clear: false, disabled: false},
+		{name: "clear prefix", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "/v1/mint/*", patterns: nil, wantCode: http.StatusUnauthorized, clear: true, disabled: false},
+		{name: "clear PUT remains protected", method: http.MethodPut, path: "/v1/mint/bolt11", pattern: "/v1/mint/*", patterns: nil, wantCode: http.StatusUnauthorized, clear: true, disabled: false},
+		{name: "blind unsupported regex", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "^/v1/(mint|melt)/.*", patterns: nil, wantCode: http.StatusInternalServerError, clear: false, disabled: false},
+		{name: "clear unsupported regex", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "^/v1/(mint|melt)/.*", patterns: nil, wantCode: http.StatusInternalServerError, clear: true, disabled: false},
+		{name: "blind invalid after nonmatch", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "", patterns: []string{"/other", ""}, wantCode: http.StatusInternalServerError, clear: false, disabled: false},
+		{name: "clear invalid after nonmatch", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "", patterns: []string{"/other", ""}, wantCode: http.StatusInternalServerError, clear: true, disabled: false},
+		{name: "blind match before invalid", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "", patterns: []string{"/v1/mint/*", ""}, wantCode: http.StatusUnauthorized, clear: false, disabled: false},
+		{name: "clear match before invalid", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "", patterns: []string{"/v1/mint/*", ""}, wantCode: http.StatusUnauthorized, clear: true, disabled: false},
+		{name: "blind disabled invalid config", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "", patterns: nil, wantCode: http.StatusOK, clear: false, disabled: true},
+		{name: "clear disabled invalid config", method: http.MethodGet, path: "/v1/mint/bolt11", pattern: "", patterns: nil, wantCode: http.StatusOK, clear: true, disabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
-			config := utils.Config{MINT_REQUIRE_AUTH: true} //nolint:exhaustruct // auth middleware only needs auth settings
+			config := utils.Config{MINT_REQUIRE_AUTH: !tc.disabled} //nolint:exhaustruct // auth middleware only needs auth settings
+			patterns := tc.patterns
+			if patterns == nil {
+				patterns = []string{tc.pattern}
+			}
 			if tc.clear {
-				config.MINT_AUTH_CLEAR_AUTH_URLS = []string{tc.pattern}
+				config.MINT_AUTH_CLEAR_AUTH_URLS = patterns
 			} else {
-				config.MINT_AUTH_BLIND_AUTH_URLS = []string{tc.pattern}
+				config.MINT_AUTH_BLIND_AUTH_URLS = patterns
 			}
 			m := &mint.Mint{Config: config} //nolint:exhaustruct // handlers only access config before rejecting missing auth
 			r := gin.New()
@@ -46,8 +58,8 @@ func TestAuthMiddlewareEnforcesCanonicalPatternsWithoutMethodRestriction(t *test
 			if rec.Code != tc.wantCode {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.wantCode)
 			}
-			if called {
-				t.Fatal("protected handler was called without auth header")
+			if called != tc.disabled {
+				t.Fatalf("handler called = %v, want %v", called, tc.disabled)
 			}
 		})
 	}

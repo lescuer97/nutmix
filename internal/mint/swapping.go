@@ -24,40 +24,9 @@ func (m *Mint) ExecuteSwap(ctx context.Context, request cashu.PostSwapRequest) (
 		return cashu.PostSwapResponse{}, fmt.Errorf("m.validateSwapProofsAndSpendConditions(request). %w", err)
 	}
 
-	// check if proofs are spent and if outputs are spent
-	sizeCheckTx, err := m.MintDB.GetTx(ctx)
+	proofs, err := m.reserveSwapInputs(ctx, request)
 	if err != nil {
-		return cashu.PostSwapResponse{}, fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
-	}
-	defer func() {
-		rollbackErr := m.MintDB.Rollback(ctx, sizeCheckTx)
-		if rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-			slog.Warn("rollback error", slog.Any("error", rollbackErr))
-		}
-	}()
-
-	proofs, err := m.validateProofsUnspent(sizeCheckTx, request.Inputs)
-	if err != nil {
-		return cashu.PostSwapResponse{}, fmt.Errorf("m.validateProofsUnspent(sizeCheckTx, request.Inputs). %w", err)
-	}
-
-	err = m.ValidateOutputsNotSpent(sizeCheckTx, request.Outputs)
-	if err != nil {
-		return cashu.PostSwapResponse{}, fmt.Errorf("m.ValidateOutputsNotSpent(sizeCheckTx, request.Outputs). %w", err)
-	}
-
-	proofs.SetProofsState(cashu.PROOF_PENDING)
-	err = m.MintDB.SaveProof(sizeCheckTx, proofs)
-	if err != nil {
-		return cashu.PostSwapResponse{}, fmt.Errorf("m.MintDB.SaveProof(sizeCheckTx, proofs). %w", err)
-	}
-
-	err = sizeCheckTx.Commit(ctx)
-	if err != nil {
-		return cashu.PostSwapResponse{}, fmt.Errorf("sizeCheckTx.Commit(ctx). %w", err)
-	}
-	if m.Observer != nil {
-		m.Observer.SendProofsEvent(proofs)
+		return cashu.PostSwapResponse{}, err
 	}
 
 	blindSignatures, shouldRemovePendingProofs, err := m.signSwapOutputsAndMarkInputsSpent(ctx, proofs, request)
@@ -68,18 +37,50 @@ func (m *Mint) ExecuteSwap(ctx context.Context, request cashu.PostSwapRequest) (
 				return cashu.PostSwapResponse{}, fmt.Errorf("m.signSwapOutputsAndMarkInputsSpent(ctx, proofs, request). %w; m.removePendingSwapProofs(proofs). %w", err, cleanupErr)
 			}
 		}
-
 		return cashu.PostSwapResponse{}, fmt.Errorf("m.signSwapOutputsAndMarkInputsSpent(ctx, proofs, request). %w", err)
 	}
+	return cashu.PostSwapResponse{Signatures: blindSignatures}, nil
+}
 
-	proofs.SetProofsState(cashu.PROOF_SPENT)
+func (m *Mint) reserveSwapInputs(ctx context.Context, request cashu.PostSwapRequest) (cashu.Proofs, error) {
+	m.transitionMu.Lock()
+	defer m.transitionMu.Unlock()
+	sizeCheckTx, err := m.MintDB.GetTx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
+	}
+	defer func() {
+		rollbackErr := m.MintDB.Rollback(ctx, sizeCheckTx)
+		if rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
+			slog.Warn("rollback error", slog.Any("error", rollbackErr))
+		}
+	}()
+
+	proofs, err := m.validateProofsUnspent(sizeCheckTx, request.Inputs)
+	if err != nil {
+		return nil, fmt.Errorf("m.validateProofsUnspent(sizeCheckTx, request.Inputs). %w", err)
+	}
+
+	err = m.ValidateOutputsNotSpent(sizeCheckTx, request.Outputs)
+	if err != nil {
+		return nil, fmt.Errorf("m.ValidateOutputsNotSpent(sizeCheckTx, request.Outputs). %w", err)
+	}
+
+	proofs.SetProofsState(cashu.PROOF_PENDING)
+	err = m.MintDB.SaveProof(sizeCheckTx, proofs)
+	if err != nil {
+		return nil, fmt.Errorf("m.MintDB.SaveProof(sizeCheckTx, proofs). %w", err)
+	}
+
+	err = sizeCheckTx.Commit(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("sizeCheckTx.Commit(ctx). %w", err)
+	}
 	if m.Observer != nil {
 		m.Observer.SendProofsEvent(proofs)
 	}
-	// mark as pending and sign
-	return cashu.PostSwapResponse{
-		Signatures: blindSignatures,
-	}, nil
+
+	return proofs, nil
 }
 
 func (m *Mint) signSwapOutputsAndMarkInputsSpent(ctx context.Context, inputs cashu.Proofs, swapRequest cashu.PostSwapRequest) (blindedSignatures []cashu.BlindSignature, shouldRemovePendingProofs bool, err error) {
@@ -89,6 +90,8 @@ func (m *Mint) signSwapOutputsAndMarkInputsSpent(ctx context.Context, inputs cas
 		return nil, true, fmt.Errorf("m.Signer.SignBlindMessages(outputs). %w", err)
 	}
 
+	m.transitionMu.Lock()
+	defer m.transitionMu.Unlock()
 	afterSigningTx, err := m.MintDB.GetTx(ctx)
 	if err != nil {
 		return nil, true, fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
@@ -124,10 +127,16 @@ func (m *Mint) signSwapOutputsAndMarkInputsSpent(ctx context.Context, inputs cas
 		}
 		return nil, false, fmt.Errorf("m.MintDB.Commit(ctx, afterSigningTx). %w", err)
 	}
+	inputs.SetProofsState(cashu.PROOF_SPENT)
+	if m.Observer != nil {
+		m.Observer.SendProofsEvent(inputs)
+	}
 	return blindedSignatures, false, nil
 }
 
 func (m *Mint) removePendingSwapProofs(ctx context.Context, proofs cashu.Proofs) error {
+	m.transitionMu.Lock()
+	defer m.transitionMu.Unlock()
 	tx, err := m.MintDB.GetTx(ctx)
 	if err != nil {
 		return fmt.Errorf("m.MintDB.GetTx(cleanupCtx). %w", err)

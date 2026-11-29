@@ -2,7 +2,6 @@ package routes
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/lescuer97/nutmix/api/cashu"
@@ -52,6 +50,13 @@ func v1WebSocketRoute(r *gin.Engine, mint *m.Mint) {
 			defer writeMu.Unlock()
 			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			return m.SendJson(conn, v)
+		}
+		notify := func(id string, payload any) error {
+			err := send(cashu.WsNotification{JsonRpc: "2.0", Method: cashu.Subcribe, Params: cashu.WebRequestParams{Payload: payload, Kind: "", SubId: id, Filters: nil}, Id: 0})
+			if err != nil {
+				_ = conn.Close()
+			}
+			return err
 		}
 		subs := make(map[string]*subscription)
 		filterCount := 0
@@ -142,25 +147,14 @@ func v1WebSocketRoute(r *gin.Engine, mint *m.Mint) {
 			}
 			req.Params.Filters = filters
 			owner := fmt.Sprintf("%p:%s", conn, id)
-			var p chan cashu.Proof
-			var mi chan cashu.MintRequestDB
-			var me chan cashu.MeltRequestDB
-			switch req.Params.Kind {
-			case cashu.ProofStateWs:
-				p = make(chan cashu.Proof, 64)
-				for _, f := range filters {
-					mint.Observer.AddProofWatch(f, m.ProofWatchChannel{Channel: p, SubId: owner})
+			ctx, cancel := context.WithTimeout(connContext, 15*time.Second)
+			snapshot, err := mint.SnapshotAndWatch(ctx, req.Params.Kind, filters, owner)
+			cancel()
+			if err != nil {
+				if send(cashu.WsError{JsonRpc: "2.0", Error: cashu.ErrorMsg{Code: -32602, Message: "Invalid params"}, Id: req.Id}) != nil {
+					return
 				}
-			case cashu.Bolt11MintQuote:
-				mi = make(chan cashu.MintRequestDB, 64)
-				for _, f := range filters {
-					mint.Observer.AddMintWatch(f, m.MintQuoteChannel{Channel: mi, SubId: owner})
-				}
-			case cashu.Bolt11MeltQuote:
-				me = make(chan cashu.MeltRequestDB, 64)
-				for _, f := range filters {
-					mint.Observer.AddMeltWatch(f, m.MeltQuoteChannel{Channel: me, SubId: owner})
-				}
+				continue
 			}
 			s := &subscription{owner: owner, done: make(chan struct{}), stopped: make(chan struct{}), filters: len(filters)}
 			subs[id] = s
@@ -177,88 +171,30 @@ func v1WebSocketRoute(r *gin.Engine, mint *m.Mint) {
 					select {
 					case <-s.done:
 						return
-					case v := <-p:
-						if send(cashu.WsNotification{JsonRpc: "2.0", Method: cashu.Subcribe, Params: cashu.WebRequestParams{Payload: cashu.CheckState{Y: v.Y, State: v.State, Witness: &v.Witness}, Kind: "", SubId: id, Filters: nil}, Id: 0}) != nil {
-							_ = conn.Close()
+					case v := <-snapshot.Proofs:
+						if notify(id, cashu.CheckState{Y: v.Y, State: v.State, Witness: &v.Witness}) != nil {
 							return
 						}
-					case v := <-mi:
-						if send(cashu.WsNotification{JsonRpc: "2.0", Method: cashu.Subcribe, Params: cashu.WebRequestParams{Payload: v.PostMintQuoteBolt11Response(), Kind: "", SubId: id, Filters: nil}, Id: 0}) != nil {
-							_ = conn.Close()
+					case v := <-snapshot.Mint:
+						if notify(id, v.PostMintQuoteBolt11Response()) != nil {
 							return
 						}
-					case v := <-me:
-						if send(cashu.WsNotification{JsonRpc: "2.0", Method: cashu.Subcribe, Params: cashu.WebRequestParams{Payload: v.GetPostMeltQuoteResponse(), Kind: "", SubId: id, Filters: nil}, Id: 0}) != nil {
-							_ = conn.Close()
+					case v := <-snapshot.Melt:
+						if notify(id, v.GetPostMeltQuoteResponse()) != nil {
 							return
 						}
 					}
 				}
 			}(id, s)
-			ctx, cancel := context.WithTimeout(connContext, 15*time.Second)
-			payloads, err := snapshotPayloads(ctx, req, mint)
-			cancel()
-			if err != nil {
-				stop(id)
-				if send(cashu.WsError{JsonRpc: "2.0", Error: cashu.ErrorMsg{Code: -32602, Message: "Invalid params"}, Id: req.Id}) != nil {
-					return
-				}
-				continue
-			}
 			if send(cashu.WsResponse{JsonRpc: "2.0", Id: req.Id, Result: cashu.WsResponseResult{Status: "OK", SubId: id}}) != nil {
 				return
 			}
-			for _, payload := range payloads {
-				if send(cashu.WsNotification{JsonRpc: "2.0", Method: cashu.Subcribe, Params: cashu.WebRequestParams{Payload: payload, Kind: "", SubId: id, Filters: nil}, Id: 0}) != nil {
+			for _, payload := range snapshot.Payloads {
+				if notify(id, payload) != nil {
 					return
 				}
 			}
 			close(ready)
 		}
 	})
-}
-
-func snapshotPayloads(ctx context.Context, req cashu.WsRequest, mint *m.Mint) ([]any, error) {
-	var out []any
-	seen := map[string]bool{}
-	for _, f := range req.Params.Filters {
-		if f == "" {
-			return nil, fmt.Errorf("empty filter")
-		}
-		if seen[f] {
-			continue
-		}
-		seen[f] = true
-		switch req.Params.Kind {
-		case cashu.Bolt11MintQuote:
-			v, err := mint.RefreshMintQuoteStatus(ctx, f, m.Bolt11)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, v)
-		case cashu.Bolt11MeltQuote:
-			v, err := mint.RefreshMeltQuoteState(ctx, f)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, v.GetPostMeltQuoteResponse())
-		case cashu.ProofStateWs:
-			b, err := hex.DecodeString(f)
-			if err != nil {
-				return nil, err
-			}
-			key, err := btcec.ParsePubKey(b)
-			if err != nil {
-				return nil, err
-			}
-			states, err := m.CheckProofState(ctx, mint, []cashu.WrappedPublicKey{{PublicKey: key}})
-			if err != nil {
-				return nil, err
-			}
-			if len(states) > 0 {
-				out = append(out, states[0])
-			}
-		}
-	}
-	return out, nil
 }

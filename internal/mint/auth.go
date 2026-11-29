@@ -113,24 +113,11 @@ func (m *Mint) ReserveAuthBlindToken(authProof cashu.AuthProof) (cashu.Proof, er
 	if err != nil {
 		return cashu.Proof{}, fmt.Errorf("authProof.Y(). %w", err)
 	}
-
-	tx, err := m.MintDB.GetTx(ctx)
-	if err != nil {
-		return cashu.Proof{}, fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
-	}
-	defer func() {
-		rollbackErr := m.MintDB.Rollback(ctx, tx)
-		if rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-			slog.Warn("rollback error", slog.Any("error", rollbackErr))
-		}
-	}()
-
-	proofsList, err := m.MintDB.GetProofsFromSecretCurve(tx, []cashu.WrappedPublicKey{y})
-	if err != nil {
-		return cashu.Proof{}, fmt.Errorf("m.MintDB.GetProofsFromSecretCurve(tx, []string{y} ). %w", err)
-	}
-	if len(proofsList) > 0 {
-		return cashu.Proof{}, errors.New("authProof already used")
+	// Reject used tokens before remote verification, but close the read
+	// transaction before contacting the signer. Recheck under the transition
+	// mutex after verification to handle concurrent reservations.
+	if err := m.checkAuthBlindTokenUnused(ctx, y); err != nil {
+		return cashu.Proof{}, err
 	}
 
 	proof := authProof.Proof(y, cashu.PROOF_PENDING)
@@ -154,20 +141,53 @@ func (m *Mint) ReserveAuthBlindToken(authProof cashu.AuthProof) (cashu.Proof, er
 	proof.Quote = &reservation
 	proofArray[0].Quote = &reservation
 
-	err = m.MintDB.SaveProof(tx, proofArray)
-	if err != nil {
-		return cashu.Proof{}, fmt.Errorf("m.MintDB.SaveProof(tx, proofArray). %w", err)
-	}
-
 	err = m.Signer.VerifyProofs(proofArray)
 	if err != nil {
 		return cashu.Proof{}, fmt.Errorf("m.Signer.VerifyProofs(proofArray, nil). %w", err)
+	}
+	m.transitionMu.Lock()
+	defer m.transitionMu.Unlock()
+	tx, err := m.MintDB.GetTx(ctx)
+	if err != nil {
+		return cashu.Proof{}, fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
+	}
+	defer func() {
+		rollbackErr := m.MintDB.Rollback(ctx, tx)
+		if rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
+			slog.Warn("rollback error", slog.Any("error", rollbackErr))
+		}
+	}()
+	proofsList, err := m.MintDB.GetProofsFromSecretCurve(tx, []cashu.WrappedPublicKey{y})
+	if err != nil {
+		return cashu.Proof{}, fmt.Errorf("m.MintDB.GetProofsFromSecretCurve(tx, []string{y} ). %w", err)
+	}
+	if len(proofsList) > 0 {
+		return cashu.Proof{}, errors.New("authProof already used")
+	}
+	if err = m.MintDB.SaveProof(tx, proofArray); err != nil {
+		return cashu.Proof{}, fmt.Errorf("m.MintDB.SaveProof(tx, proofArray). %w", err)
 	}
 	err = m.MintDB.Commit(ctx, tx)
 	if err != nil {
 		return cashu.Proof{}, fmt.Errorf("mint.MintDB.Commit(ctx tx). %w", err)
 	}
 	return proof, nil
+}
+
+func (m *Mint) checkAuthBlindTokenUnused(ctx context.Context, y cashu.WrappedPublicKey) error {
+	tx, err := m.MintDB.GetTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = m.MintDB.Rollback(ctx, tx) }()
+	proofs, err := m.MintDB.GetProofsFromSecretCurve(tx, []cashu.WrappedPublicKey{y})
+	if err != nil {
+		return err
+	}
+	if len(proofs) != 0 {
+		return errors.New("authProof already used")
+	}
+	return nil
 }
 
 // FinishAuthBlindToken spends an owned reservation on success and releases it on failure.
@@ -181,8 +201,10 @@ func (m *Mint) FinishAuthBlindToken(proof cashu.Proof, success bool) error {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("finalize auth blind token reservation: %w", err)
 		}
+		m.transitionMu.Lock()
 		tx, err := m.MintDB.GetTx(ctx)
 		if err != nil {
+			m.transitionMu.Unlock()
 			if attempt == 2 || ctx.Err() != nil {
 				return fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
 			}
@@ -196,6 +218,7 @@ func (m *Mint) FinishAuthBlindToken(proof cashu.Proof, success bool) error {
 			owned := len(stored) == 1 && stored[0].Quote != nil && *stored[0].Quote == *proof.Quote
 			if !owned {
 				_ = m.MintDB.Rollback(ctx, tx)
+				m.transitionMu.Unlock()
 				if success {
 					return errors.New("auth proof reservation ownership changed")
 				}
@@ -203,10 +226,12 @@ func (m *Mint) FinishAuthBlindToken(proof cashu.Proof, success bool) error {
 			}
 			if success && stored[0].State == cashu.PROOF_SPENT {
 				_ = m.MintDB.Rollback(ctx, tx)
+				m.transitionMu.Unlock()
 				return nil
 			}
 			if stored[0].State != cashu.PROOF_PENDING {
 				_ = m.MintDB.Rollback(ctx, tx)
+				m.transitionMu.Unlock()
 				if success {
 					return errors.New("auth proof reservation is not pending")
 				}
@@ -225,9 +250,11 @@ func (m *Mint) FinishAuthBlindToken(proof cashu.Proof, success bool) error {
 			_ = m.MintDB.Rollback(ctx, tx)
 		}
 		if err == nil {
+			m.transitionMu.Unlock()
 			return nil
 		}
 		_ = m.MintDB.Rollback(ctx, tx)
+		m.transitionMu.Unlock()
 		if attempt == 2 || ctx.Err() != nil {
 			return fmt.Errorf("finalize auth blind token reservation: %w", err)
 		}

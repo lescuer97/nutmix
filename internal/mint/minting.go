@@ -90,6 +90,8 @@ func (m *Mint) createBolt11MintQuote(ctx context.Context, request cashu.PostMint
 		CheckingId:  resInvoice.CheckingId,
 		Minted:      false,
 	}
+	m.transitionMu.Lock()
+	defer m.transitionMu.Unlock()
 	tx, err := m.MintDB.GetTx(ctx)
 	if err != nil {
 		return cashu.PostMintQuoteBolt11Response{}, fmt.Errorf(" m.MintDB.GetTx(ctx). %w", err)
@@ -166,6 +168,8 @@ func (m *Mint) reconcileBolt11MintQuoteState(ctx context.Context, request cashu.
 	if err != nil {
 		return cashu.MintRequestDB{}, fmt.Errorf("m.LightningBackend.CheckReceived(request, invoice). %w", err)
 	}
+	m.transitionMu.Lock()
+	defer m.transitionMu.Unlock()
 	stateChangeTX, err := m.MintDB.GetTx(ctx)
 	if err != nil {
 		return cashu.MintRequestDB{}, fmt.Errorf(" m.MintDB.GetTx(ctx). %w", err)
@@ -182,7 +186,7 @@ func (m *Mint) reconcileBolt11MintQuoteState(ctx context.Context, request cashu.
 	if err != nil {
 		return cashu.MintRequestDB{}, fmt.Errorf("m.MintDB.GetMintRequestById(stateChangeTX, request.Quote). %w", err)
 	}
-	if current.Minted || current.State == cashu.PENDING || current.State == cashu.ISSUED {
+	if current.Minted || current.State == cashu.PAID || current.State == cashu.PENDING || current.State == cashu.ISSUED {
 		if err = m.MintDB.Commit(ctx, stateChangeTX); err != nil {
 			return cashu.MintRequestDB{}, fmt.Errorf("m.MintDB.Commit(ctx, stateChangeTX). %w", err)
 		}
@@ -346,6 +350,8 @@ func (m *Mint) bolt11Mint(ctx context.Context, request cashu.PostMintBolt11Reque
 }
 
 func (m *Mint) reserveMintQuoteForIssuance(ctx context.Context, request cashu.PostMintBolt11Request) (cashu.MintRequestDB, error) {
+	m.transitionMu.Lock()
+	defer m.transitionMu.Unlock()
 	tx, err := m.MintDB.GetTx(ctx)
 	if err != nil {
 		return cashu.MintRequestDB{}, fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
@@ -386,6 +392,8 @@ func (m *Mint) signMintOutputsAndMarkIssued(ctx context.Context, request cashu.P
 	if err != nil {
 		return nil, fmt.Errorf("m.Signer.SignBlindMessages(request.Outputs) %w", err)
 	}
+	m.transitionMu.Lock()
+	defer m.transitionMu.Unlock()
 	afterMintingTx, err := m.MintDB.GetTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf(" m.MintDB.GetTx(ctx). %w", err)
@@ -424,7 +432,9 @@ func (m *Mint) signMintOutputsAndMarkIssued(ctx context.Context, request cashu.P
 	if err != nil {
 		return nil, fmt.Errorf(" m.MintDB.Commit(ctx, tx). %w", err)
 	}
-	go m.Observer.SendMintEvent(mintRequestDB)
+	if m.Observer != nil {
+		m.Observer.SendMintEvent(mintRequestDB)
+	}
 	return blindedSignatures, nil
 }
 

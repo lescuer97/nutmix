@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -21,12 +20,6 @@ func ClearAuthMiddleware(mint *mint.Mint) gin.HandlerFunc {
 		if mint.Config.MINT_REQUIRE_AUTH {
 			// Check if current path matches any of the patterns
 			for _, pattern := range mint.Config.MINT_AUTH_CLEAR_AUTH_URLS {
-				if err := cashu.ValidateAuthEndpointPattern(pattern); err != nil {
-					slog.Error("Invalid clear auth endpoint configuration", slog.Any("error", err))
-					c.JSON(500, cashu.ErrorCodeToResponse(cashu.CLEAR_AUTH_FAILED, nil))
-					c.Abort()
-					return
-				}
 				matches, err := matchesPattern(requestPath, pattern)
 				if err != nil {
 					slog.Error("Invalid clear auth endpoint configuration", slog.String("pattern", pattern), slog.Any("error", err))
@@ -89,12 +82,6 @@ func BlindAuthMiddleware(mint *mint.Mint) gin.HandlerFunc {
 		if mint.Config.MINT_REQUIRE_AUTH {
 			// Check if current path matches any of the patterns
 			for _, pattern := range mint.Config.MINT_AUTH_BLIND_AUTH_URLS {
-				if err := cashu.ValidateAuthEndpointPattern(pattern); err != nil {
-					slog.Error("Invalid blind auth endpoint configuration", slog.Any("error", err))
-					c.JSON(500, cashu.ErrorCodeToResponse(cashu.BLIND_AUTH_FAILED, nil))
-					c.Abort()
-					return
-				}
 				matches, err := matchesPattern(requestPath, pattern)
 				if err != nil {
 					slog.Error("Invalid blind auth endpoint configuration", slog.String("pattern", pattern), slog.Any("error", err))
@@ -154,8 +141,8 @@ func BlindAuthMiddleware(mint *mint.Mint) gin.HandlerFunc {
 // matchesPattern checks if a path matches a pattern
 // Simple implementation that handles wildcards at the end of paths (e.g., /v1/mint/*)
 func matchesPattern(path, pattern string) (bool, error) {
-	if strings.Contains(pattern, "*") && (!strings.HasSuffix(pattern, "*") || strings.Count(pattern, "*") != 1) {
-		return false, fmt.Errorf("wildcard must appear only once at the end")
+	if err := cashu.ValidateAuthEndpointPattern(pattern); err != nil {
+		return false, err
 	}
 	if strings.HasSuffix(pattern, "*") {
 		return strings.HasPrefix(path, strings.TrimSuffix(pattern, "*")), nil

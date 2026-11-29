@@ -13,7 +13,8 @@ import (
 // while the satoshi principal stays the rounded-up value.
 func TestSaveAndGetMeltRequestPreservesExactAmountMsat(t *testing.T) {
 	db, ctx := setupTestDB(t)
-	now := time.Now().Unix()
+	since := time.Unix(1700000000, 0)
+	now := since.Unix()
 
 	quote := cashu.MeltRequestDB{ //nolint:exhaustruct // Only persisted fields relevant to the assertion are set.
 		PaymentPreimage: "",
@@ -70,6 +71,17 @@ func TestSaveAndGetMeltRequestPreservesExactAmountMsat(t *testing.T) {
 	if len(byState) != 1 || byState[0].AmountMsat != 50001 {
 		t.Fatalf("GetMeltQuotesByState amount_msat mismatch: %+v", byState)
 	}
+
+	byTime, err := db.GetMeltRequestsByTime(ctx, since)
+	if err != nil {
+		t.Fatalf("GetMeltRequestsByTime: %v", err)
+	}
+	if len(byTime) != 1 {
+		t.Fatalf("GetMeltRequestsByTime returned %d quotes, want 1 at inclusive cutoff", len(byTime))
+	}
+	if got := byTime[0]; got.Quote != quote.Quote || got.AmountMsat != 50001 || got.Amount != 51 || !got.Mpp {
+		t.Errorf("GetMeltRequestsByTime exact amount mismatch: %+v", got)
+	}
 }
 
 // TestLegacyMeltRequestAmountMsatDefaultsToZero documents the migration
@@ -79,7 +91,8 @@ func TestSaveAndGetMeltRequestPreservesExactAmountMsat(t *testing.T) {
 // fraction that was never persisted.
 func TestLegacyMeltRequestAmountMsatDefaultsToZero(t *testing.T) {
 	db, ctx := setupTestDB(t)
-	now := time.Now().Unix()
+	since := time.Unix(1700000000, 0)
+	now := since.Unix()
 
 	// Insert as a pre-migration row would look: no amount_msat value supplied.
 	tx, err := db.GetTx(ctx)
@@ -114,5 +127,16 @@ func TestLegacyMeltRequestAmountMsatDefaultsToZero(t *testing.T) {
 	}
 	if !stored.Mpp {
 		t.Errorf("legacy mpp = false, want true")
+	}
+
+	byTime, err := db.GetMeltRequestsByTime(ctx, since)
+	if err != nil {
+		t.Fatalf("GetMeltRequestsByTime: %v", err)
+	}
+	if len(byTime) != 1 {
+		t.Fatalf("GetMeltRequestsByTime returned %d quotes, want 1 at inclusive cutoff", len(byTime))
+	}
+	if got := byTime[0]; got.Quote != "legacy-mpp-quote" || got.AmountMsat != 0 || got.Amount != 51 || !got.Mpp {
+		t.Errorf("GetMeltRequestsByTime legacy zero sentinel mismatch: %+v", got)
 	}
 }
