@@ -367,15 +367,11 @@ func (tags *TagsInfo) UnmarshalJSON(b []byte) error {
 			// NUT-11 treats a locktime that is not a valid Unix timestamp as
 			// a permanent lock. Parse only timestamps representable by Unix
 			// time; ignoring an invalid value leaves Locktime unset (zero).
-			locktime, err := strconv.ParseInt(tagInfo[0], 10, 64)
+			locktime, err := strconv.ParseUint(tagInfo[0], 10, 64)
 			if err != nil {
-				continue
+				return fmt.Errorf("strconv.ParseUint: %s: %w", tagInfo[0], err)
 			}
-
-			if locktime < 0 {
-				continue
-			}
-			tags.Locktime = uint64(locktime)
+			tags.Locktime = locktime
 		}
 	}
 	tags.originalTag = string(b)
