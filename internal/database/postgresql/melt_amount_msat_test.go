@@ -1,6 +1,7 @@
 package postgresql
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -81,6 +82,44 @@ func TestSaveAndGetMeltRequestPreservesExactAmountMsat(t *testing.T) {
 	}
 	if got := byTime[0]; got.Quote != quote.Quote || got.AmountMsat != 50001 || got.Amount != 51 || !got.Mpp {
 		t.Errorf("GetMeltRequestsByTime exact amount mismatch: %+v", got)
+	}
+}
+
+func TestMeltRequestAmountMsatUpperBounds(t *testing.T) {
+	db, ctx := setupTestDB(t)
+	for _, tc := range []struct {
+		name string
+		msat uint64
+	}{
+		// Bitcoin Core's subsidy_limit_test sums the scheduled mainnet subsidy in satoshis.
+		{"scheduled-subsidy", 2_099_999_997_690_000 * 1_000},
+		{"consensus-max-money", 21_000_000 * 100_000_000 * 1_000},
+		// Storage boundary only, not a realizable Bitcoin payment.
+		{"max-uint64", math.MaxUint64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			quote := cashu.MeltRequestDB{ //nolint:exhaustruct // Only fields relevant to this round trip are set.
+				Quote: tc.name, Request: "lnbc-" + tc.name, Unit: cashu.Sat.String(),
+				State: cashu.UNPAID, Mpp: true, AmountMsat: tc.msat,
+				// Isolate amount_msat: the separate satoshi amount column is int4.
+				Amount: 1,
+			}
+			tx, err := db.GetTx(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if err := db.SaveMeltRequest(tx, quote); err != nil {
+				t.Fatalf("SaveMeltRequest: %v", err)
+			}
+			stored, err := db.GetMeltRequestById(tx, quote.Quote)
+			if err != nil {
+				t.Fatalf("GetMeltRequestById: %v", err)
+			}
+			if stored.AmountMsat != tc.msat {
+				t.Errorf("stored amount_msat = %d, want %d", stored.AmountMsat, tc.msat)
+			}
+		})
 	}
 }
 
