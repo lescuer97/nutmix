@@ -74,10 +74,10 @@ func TestMeltRequestAmountMsatUpperBounds(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
-			if err := db.SaveMeltRequest(tx, quote); err != nil {
+			if err := db.SaveMeltRequest(tx, quote); err != nil { //nolint:contextcheck // The storage API accepts a transaction, not a context.
 				t.Fatalf("SaveMeltRequest: %v", err)
 			}
-			stored, err := db.GetMeltRequestById(tx, quote.Quote)
+			stored, err := db.GetMeltRequestById(tx, quote.Quote) //nolint:contextcheck // The storage API accepts a transaction, not a context.
 			if err != nil {
 				t.Fatalf("GetMeltRequestById: %v", err)
 			}
@@ -116,7 +116,7 @@ func assertMeltQuoteAmounts(t *testing.T, db Postgresql, ctx context.Context, si
 	}
 	defer func() { _ = readTx.Rollback(ctx) }()
 
-	stored, err := db.GetMeltRequestById(readTx, quoteID)
+	stored, err := db.GetMeltRequestById(readTx, quoteID) //nolint:contextcheck // The storage API accepts a transaction, not a context.
 	if err != nil {
 		t.Fatalf("GetMeltRequestById: %v", err)
 	}
