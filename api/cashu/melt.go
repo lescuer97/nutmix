@@ -23,14 +23,20 @@ type MeltRequestDB struct {
 	CheckingId      string       `json:"checking_id"`
 	// Change carries signed change (NUT-08) only when a PENDING quote settles
 	// during RefreshMeltQuoteState. Never persisted or serialized directly.
-	Change     []BlindSignature `json:"-" db:"-"`
-	Expiry     int64            `json:"expiry"`
-	SeenAt     int64            `json:"seen_at"`
-	Amount     uint64           `json:"amount"`
-	FeeReserve uint64           `json:"fee_reserve" db:"fee_reserve"`
-	FeePaid    uint64           `json:"paid_fee" db:"fee_paid"`
-	Melted     bool             `json:"melted"`
-	Mpp        bool             `json:"mpp"`
+	Change []BlindSignature `json:"-" db:"-"`
+	Expiry int64            `json:"expiry"`
+	SeenAt int64            `json:"seen_at"`
+	Amount uint64           `json:"amount"`
+	// AmountMsat carries the exact NUT-15 partial amount in millisatoshis. It
+	// is only set for MPP quotes; 0 is a sentinel meaning "legacy or non-MPP",
+	// because a real MPP request always has an amount greater than zero. When
+	// it is 0 the melt execution falls back to Amount in the quote's Unit so
+	// previously recorded quotes keep their original principal meaning.
+	AmountMsat uint64 `json:"amount_msat,omitempty" db:"amount_msat"`
+	FeeReserve uint64 `json:"fee_reserve" db:"fee_reserve"`
+	FeePaid    uint64 `json:"paid_fee" db:"fee_paid"`
+	Melted     bool   `json:"melted"`
+	Mpp        bool   `json:"mpp"`
 }
 
 func (meltRequest *MeltRequestDB) GetPostMeltQuoteResponse() PostMeltQuoteBolt11Response {
@@ -61,11 +67,17 @@ type PostMeltQuoteBolt11Request struct {
 	Unit    string                     `json:"unit"`
 }
 
-func (p PostMeltQuoteBolt11Request) IsMpp() uint64 {
-	if p.Options.Mpp["amount"] != 0 {
-		return p.Options.Mpp["amount"]
+// MppAmountMsat returns the NUT-15 partial amount in the unit the protocol
+// defines for options.mpp.amount: millisatoshis, independent of the quote Unit.
+// supplied reports whether the request carried an options.mpp object at all, so
+// a missing amount can be rejected instead of being confused with "no partial
+// payment". A present object with a missing or zero amount returns (0, true) and
+// must be rejected by the caller.
+func (p PostMeltQuoteBolt11Request) MppAmountMsat() (uint64, bool) {
+	if p.Options.Mpp == nil {
+		return 0, false
 	}
-	return 0
+	return p.Options.Mpp["amount"], true
 }
 
 type PostMeltQuoteBolt11Response struct {

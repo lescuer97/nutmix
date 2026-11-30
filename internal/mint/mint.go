@@ -23,8 +23,13 @@ type Mint struct {
 	OICDClient              *oidc.Provider
 	Observer                *Observer
 	NostrNotificationConfig *utils.NostrNotificationConfig
+	meltOperations          map[string]*meltOperationEntry
 	MintPubkey              string
 	Config                  utils.Config
+	// transitionMu orders persisted transitions and their observer enqueues with
+	// subscription snapshots. Lock before opening a mutation transaction.
+	// Never hold it across Lightning or signer calls.
+	transitionMu sync.Mutex
 }
 
 var (
@@ -101,6 +106,8 @@ func SetUpMint(ctx context.Context, config utils.Config, nostrNotificationConfig
 		LightningBackend:        nil,
 		OICDClient:              nil,
 		Observer:                nil,
+		transitionMu:            sync.Mutex{},
+		meltOperations:          nil,
 	}
 
 	chainparam, err := CheckChainParams(config.NETWORK)

@@ -6,16 +6,19 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lescuer97/nutmix/api/cashu"
 )
 
 func (m *Mint) verifyClams(clams cashu.AuthClams) error {
 	ctx := context.Background()
 
-	if clams.ClientId != m.Config.MINT_AUTH_OICD_CLIENT_ID {
+	if clams.Sub == "" {
 		return cashu.ErrInvalidAuthToken
 	}
 	tx, err := m.MintDB.GetTx(ctx)
@@ -59,7 +62,7 @@ func (m *Mint) verifyClams(clams cashu.AuthClams) error {
 }
 
 func (m *Mint) VerifyAuthClearToken(token string) error {
-	verifier := m.OICDClient.Verifier(&oidc.Config{ClientID: m.Config.MINT_AUTH_OICD_CLIENT_ID, Now: time.Now, SkipClientIDCheck: false}) //nolint:exhaustruct
+	verifier := m.OICDClient.Verifier(&oidc.Config{ClientID: m.Config.MINT_AUTH_OICD_CLIENT_ID, Now: time.Now, SkipClientIDCheck: true}) //nolint:exhaustruct
 
 	ctx := context.Background()
 	idToken, err := verifier.Verify(ctx, token)
@@ -70,16 +73,29 @@ func (m *Mint) VerifyAuthClearToken(token string) error {
 	if now.Unix() >= idToken.Expiry.Unix() {
 		return cashu.ErrClearTokenExpired
 	}
-	clams := cashu.AuthClams{
-		Aud:      nil,
-		Sub:      "",
-		ClientId: "",
+	var claims struct {
+		Sub string `json:"sub"`
 	}
-	err = idToken.Claims(&clams)
+	err = idToken.Claims(&claims)
 	if err != nil {
-		return fmt.Errorf("idToken.Claims(&clams). %w", err)
+		return fmt.Errorf("idToken.Claims(&claims). %w", err)
 	}
-	err = m.verifyClams(clams)
+	if len(idToken.Audience) > 0 {
+		audienceMatches := false
+		for _, audience := range idToken.Audience {
+			if audience == m.MintPubkey || audience == m.Config.MINT_AUTH_OICD_CLIENT_ID {
+				audienceMatches = true
+				break
+			}
+		}
+		if !audienceMatches {
+			return cashu.ErrInvalidAuthToken
+		}
+	}
+	if claims.Sub == "" {
+		return cashu.ErrInvalidAuthToken
+	}
+	err = m.verifyClams(cashu.AuthClams{Sub: claims.Sub}) //nolint:exhaustruct
 	if err != nil {
 		return fmt.Errorf("m.verifyClams(clams). %w", err)
 	}
@@ -87,17 +103,52 @@ func (m *Mint) VerifyAuthClearToken(token string) error {
 	return nil
 }
 
-func (m *Mint) VerifyAuthBlindToken(authProof cashu.AuthProof) error {
+func (m *Mint) ReserveAuthBlindToken(authProof cashu.AuthProof) (cashu.Proof, error) {
 	ctx := context.Background()
+	if m.MintDB == nil || m.Signer == nil || authProof.C.PublicKey == nil || authProof.Id == "" || !utf8.ValidString(authProof.Secret) {
+		return cashu.Proof{}, cashu.ErrInvalidAuthToken
+	}
+	authProof.Amount = 1
 
 	y, err := authProof.Y()
 	if err != nil {
-		return fmt.Errorf("authProof.Y(). %w", err)
+		return cashu.Proof{}, fmt.Errorf("authProof.Y(). %w", err)
+	}
+	// Reject used tokens before contacting the signer. The unique constraint on
+	// (secret, y) decides concurrent reservations that both pass this check.
+	if err := m.checkAuthBlindTokenUnused(ctx, y); err != nil {
+		return cashu.Proof{}, err
+	}
+
+	proof := authProof.Proof(y, cashu.PROOF_PENDING)
+	proofArray := cashu.Proofs{proof}
+	keysets, err := m.Signer.GetAuthKeys()
+	if err != nil {
+		return cashu.Proof{}, fmt.Errorf("m.Signer.GetAuthKeys(). %w", err)
+	}
+	unit, err := checkProofsAreSameUnit(proofArray, keysets.Keysets)
+	if err != nil {
+		return cashu.Proof{}, fmt.Errorf("checkProofsAreSameUnit(proofArray, keysets.Keysets). %w", err)
+	}
+	if unit != cashu.AUTH {
+		return cashu.Proof{}, cashu.ErrUnitNotSupported
+	}
+	reservationID, err := uuid.NewRandom()
+	if err != nil {
+		return cashu.Proof{}, fmt.Errorf("uuid.NewRandom(). %w", err)
+	}
+	reservation := reservationID.String()
+	proof.Quote = &reservation
+	proofArray[0].Quote = &reservation
+
+	err = m.Signer.VerifyProofs(proofArray)
+	if err != nil {
+		return cashu.Proof{}, fmt.Errorf("m.Signer.VerifyProofs(proofArray, nil). %w", err)
 	}
 
 	tx, err := m.MintDB.GetTx(ctx)
 	if err != nil {
-		return fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
+		return cashu.Proof{}, fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
 	}
 	defer func() {
 		rollbackErr := m.MintDB.Rollback(ctx, tx)
@@ -105,50 +156,120 @@ func (m *Mint) VerifyAuthBlindToken(authProof cashu.AuthProof) error {
 			slog.Warn("rollback error", slog.Any("error", rollbackErr))
 		}
 	}()
-
-	proofsList, err := m.MintDB.GetProofsFromSecretCurve(tx, []cashu.WrappedPublicKey{y})
-	if err != nil {
-		return fmt.Errorf("m.MintDB.GetProofsFromSecretCurve(tx, []string{y} ). %w", err)
+	if err = m.MintDB.SaveProof(tx, proofArray); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "unique_y" {
+			return cashu.Proof{}, errors.New("authProof already used")
+		}
+		return cashu.Proof{}, fmt.Errorf("m.MintDB.SaveProof(tx, proofArray). %w", err)
 	}
-	if len(proofsList) > 0 {
-		return errors.New("authProof already used")
-	}
-
-	proof := authProof.Proof(y, cashu.PROOF_PENDING)
-	proofArray := cashu.Proofs{proof}
-	keysets, err := m.Signer.GetAuthKeys()
-	if err != nil {
-		return fmt.Errorf("m.Signer.GetAuthKeys(). %w", err)
-	}
-	unit, err := checkProofsAreSameUnit(proofArray, keysets.Keysets)
-	if err != nil {
-		return fmt.Errorf("checkProofsAreSameUnit(proofArray, keysets.Keysets). %w", err)
-	}
-	if unit != cashu.AUTH {
-		return cashu.ErrUnitNotSupported
-	}
-
-	err = m.MintDB.SaveProof(tx, proofArray)
-	if err != nil {
-		return fmt.Errorf("m.MintDB.SaveProof(tx, proofArray). %w", err)
-	}
-
-	err = m.Signer.VerifyProofs(proofArray)
-	if err != nil {
-		return fmt.Errorf("m.Signer.VerifyProofs(proofArray, nil). %w", err)
-	}
-
-	proofArray.SetProofsState(cashu.PROOF_SPENT)
-
-	err = m.MintDB.SetProofsState(tx, proofArray, cashu.PROOF_SPENT)
-	if err != nil {
-		return fmt.Errorf("m.MintDB.SetProofsState(tx, proofArray, cashu.PROOF_SPENT). %w", err)
-	}
-
 	err = m.MintDB.Commit(ctx, tx)
 	if err != nil {
-		return fmt.Errorf("mint.MintDB.Commit(ctx tx). %w", err)
+		return cashu.Proof{}, fmt.Errorf("mint.MintDB.Commit(ctx tx). %w", err)
 	}
+	return proof, nil
+}
 
+func (m *Mint) checkAuthBlindTokenUnused(ctx context.Context, y cashu.WrappedPublicKey) error {
+	tx, err := m.MintDB.GetTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = m.MintDB.Rollback(ctx, tx) }()
+	proofs, err := m.MintDB.GetProofsFromSecretCurve(tx, []cashu.WrappedPublicKey{y})
+	if err != nil {
+		return err
+	}
+	if len(proofs) != 0 {
+		return errors.New("authProof already used")
+	}
 	return nil
+}
+
+// FinishAuthBlindToken spends an owned reservation on success and releases it on failure.
+func (m *Mint) FinishAuthBlindToken(proof cashu.Proof, success bool) error {
+	if proof.Quote == nil || *proof.Quote == "" {
+		return cashu.ErrInvalidAuthToken
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("finalize auth blind token reservation: %w", err)
+		}
+
+		tx, err := m.MintDB.GetTx(ctx)
+		if err != nil {
+			if attempt == 2 || ctx.Err() != nil {
+				return fmt.Errorf("m.MintDB.GetTx(ctx). %w", err)
+			}
+			if err := waitForAuthFinalizationRetry(ctx); err != nil {
+				return fmt.Errorf("finalize auth blind token reservation: %w", err)
+			}
+			continue
+		}
+		stored, err := m.MintDB.GetProofsFromSecretCurve(tx, []cashu.WrappedPublicKey{proof.Y})
+		if err == nil {
+			owned := len(stored) == 1 && stored[0].Quote != nil && *stored[0].Quote == *proof.Quote
+			if !owned {
+				_ = m.MintDB.Rollback(ctx, tx)
+				if success {
+					return errors.New("auth proof reservation ownership changed")
+				}
+				return nil
+			}
+			if success && stored[0].State == cashu.PROOF_SPENT {
+				_ = m.MintDB.Rollback(ctx, tx)
+				return nil
+			}
+			if stored[0].State != cashu.PROOF_PENDING {
+				_ = m.MintDB.Rollback(ctx, tx)
+				if success {
+					return errors.New("auth proof reservation is not pending")
+				}
+				return nil
+			}
+			if success {
+				stored.SetProofsState(cashu.PROOF_SPENT)
+				err = m.MintDB.SetProofsState(tx, stored, cashu.PROOF_SPENT)
+			} else {
+				err = m.MintDB.DeleteProofs(tx, stored)
+			}
+		}
+		if err == nil {
+			err = m.MintDB.Commit(ctx, tx)
+		} else {
+			_ = m.MintDB.Rollback(ctx, tx)
+		}
+		if err == nil {
+			return nil
+		}
+		_ = m.MintDB.Rollback(ctx, tx)
+		if attempt == 2 || ctx.Err() != nil {
+			return fmt.Errorf("finalize auth blind token reservation: %w", err)
+		}
+		if err := waitForAuthFinalizationRetry(ctx); err != nil {
+			return fmt.Errorf("finalize auth blind token reservation: %w", err)
+		}
+	}
+	return errors.New("finalize auth blind token reservation failed")
+}
+
+func waitForAuthFinalizationRetry(ctx context.Context) error {
+	timer := time.NewTimer(5 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (m *Mint) VerifyAuthBlindToken(authProof cashu.AuthProof) error {
+	proof, err := m.ReserveAuthBlindToken(authProof)
+	if err != nil {
+		return err
+	}
+	return m.FinishAuthBlindToken(proof, true)
 }

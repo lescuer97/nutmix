@@ -56,7 +56,7 @@ func SetupMintWithLightningMockPostgres(t *testing.T) *Mint {
 		testcontainers.WithWaitStrategy(
 			wait.ForLog("database system is ready to accept connections").
 				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
+				WithStartupTimeout(30*time.Second)),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +118,7 @@ func SetupDataOnDB(mint *Mint) error {
 		CheckingId:      "",
 		Expiry:          now,
 		Amount:          2,
+		AmountMsat:      0,
 		FeeReserve:      2,
 		FeePaid:         0,
 		SeenAt:          time.Now().Unix(),

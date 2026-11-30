@@ -5,10 +5,17 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/lescuer97/nutmix/api/cashu"
 	"github.com/lescuer97/nutmix/internal/database"
+	"github.com/lescuer97/nutmix/internal/signer"
 )
+
+// Signer methods must not be reached when the auth proof is already used.
+type transactionCleanupSigner struct {
+	signer.Signer
+}
 
 type transactionCleanupDB struct { //nolint:govet // Test double field order is not performance critical.
 	database.MintDB
@@ -67,10 +74,15 @@ func TestTransactionCleanupOnEarlyReturns(t *testing.T) {
 	})
 
 	t.Run("used auth proof", func(t *testing.T) {
-		db := &transactionCleanupDB{proofs: cashu.Proofs{{}}} //nolint:exhaustruct // Only proof presence matters.
-		mint := Mint{MintDB: db}                              //nolint:exhaustruct // Only the database is used.
+		db := &transactionCleanupDB{proofs: cashu.Proofs{{}}}        //nolint:exhaustruct // Only proof presence matters.
+		mint := Mint{MintDB: db, Signer: transactionCleanupSigner{}} //nolint:exhaustruct // Signer methods must not be called.
+		_, publicKey := btcec.PrivKeyFromBytes([]byte{1})
 
-		err := mint.VerifyAuthBlindToken(cashu.AuthProof{Secret: "used"}) //nolint:exhaustruct // Only the secret is used.
+		err := mint.VerifyAuthBlindToken(cashu.AuthProof{ //nolint:exhaustruct // Only fields required before the used-proof check matter.
+			Id:     "auth",
+			Secret: "used",
+			C:      cashu.WrappedPublicKey{PublicKey: publicKey},
+		})
 		if err == nil || err.Error() != "authProof already used" {
 			t.Fatalf("VerifyAuthBlindToken() error = %v, want authProof already used", err)
 		}

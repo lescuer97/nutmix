@@ -27,7 +27,7 @@ func mustWrappedPubkey(t *testing.T, hexPubkey string) cashu.WrappedPublicKey {
 	return cashu.WrappedPublicKey{PublicKey: pubkey}
 }
 
-func commitConfigTx(t *testing.T, db Postgresql, fn func(tx pgx.Tx) error) {
+func commitTestTx(t *testing.T, db Postgresql, fn func(tx pgx.Tx) error) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -56,7 +56,7 @@ func TestUpdateNostrNotificationConfig_PersistsNpubsAndFlags(t *testing.T) {
 	var config utils.Config
 	config.Default()
 
-	commitConfigTx(t, db, func(tx pgx.Tx) error {
+	commitTestTx(t, db, func(tx pgx.Tx) error {
 		return db.SetConfig(tx, config)
 	})
 
@@ -69,7 +69,7 @@ func TestUpdateNostrNotificationConfig_PersistsNpubsAndFlags(t *testing.T) {
 	}
 	nostrConfig.NOSTR_NOTIFICATION_NIP04_DM = true
 
-	commitConfigTx(t, db, func(tx pgx.Tx) error {
+	commitTestTx(t, db, func(tx pgx.Tx) error {
 		return db.UpdateNostrNotificationConfig(tx, nostrConfig)
 	})
 
@@ -153,13 +153,13 @@ func TestUpdateConfig_DoesNotPersistNostrNotificationFields(t *testing.T) {
 	var config utils.Config
 	config.Default()
 
-	commitConfigTx(t, db, func(tx pgx.Tx) error {
+	commitTestTx(t, db, func(tx pgx.Tx) error {
 		return db.SetConfig(tx, config)
 	})
 
 	config.NAME = "updated-name"
 
-	commitConfigTx(t, db, func(tx pgx.Tx) error {
+	commitTestTx(t, db, func(tx pgx.Tx) error {
 		return db.UpdateConfig(tx, config)
 	})
 
@@ -197,7 +197,7 @@ func TestUpdateNostrNotificationConfig_PreservesDisabledRow(t *testing.T) {
 	var config utils.Config
 	config.Default()
 
-	commitConfigTx(t, db, func(tx pgx.Tx) error {
+	commitTestTx(t, db, func(tx pgx.Tx) error {
 		return db.SetConfig(tx, config)
 	})
 
@@ -207,7 +207,7 @@ func TestUpdateNostrNotificationConfig_PreservesDisabledRow(t *testing.T) {
 		t.Fatalf("nostrConfig.SetNostrNotificationConfig(...): %v", err)
 	}
 
-	commitConfigTx(t, db, func(tx pgx.Tx) error {
+	commitTestTx(t, db, func(tx pgx.Tx) error {
 		return db.UpdateNostrNotificationConfig(tx, nostrConfig)
 	})
 
