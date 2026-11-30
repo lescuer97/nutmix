@@ -987,7 +987,7 @@ func TestInvalidNumericValues(t *testing.T) {
 		{
 			name:      "locktime with non-numeric value",
 			json:      `[["locktime","not_a_number"]]`,
-			expectErr: false,
+			expectErr: true,
 		},
 		{
 			name:      "locktime above signed unix timestamp range",
@@ -997,7 +997,7 @@ func TestInvalidNumericValues(t *testing.T) {
 		{
 			name:      "negative locktime",
 			json:      `[["locktime","-1"]]`,
-			expectErr: false,
+			expectErr: true,
 		},
 		{
 			name:      "n_sigs with negative number string",
