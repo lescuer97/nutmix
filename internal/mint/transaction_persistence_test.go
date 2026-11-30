@@ -981,30 +981,19 @@ func TestBolt11MeltSendsSuccessEvents(t *testing.T) {
 
 	// Reservation publishes the reserved inputs as PENDING, finalization then
 	// publishes the same inputs as SPENT.
-	for i := 0; i < len(proofsForWatch); i++ {
-		select {
-		case observedProof := <-proofChan:
-			if observedProof.State != cashu.PROOF_PENDING {
-				t.Fatalf("expected reserved proof event state PENDING, got %v", observedProof.State)
+	for _, want := range []cashu.ProofState{cashu.PROOF_PENDING, cashu.PROOF_SPENT} {
+		for range proofsForWatch {
+			select {
+			case observedProof := <-proofChan:
+				if observedProof.State != want {
+					t.Fatalf("expected proof event state %v, got %v", want, observedProof.State)
+				}
+				if observedProof.Y.PublicKey == nil {
+					t.Fatal("expected proof event Y to be populated")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for %v proof event", want)
 			}
-			if observedProof.Y.PublicKey == nil {
-				t.Fatal("expected proof event Y to be populated")
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out waiting for reserved proof event")
-		}
-	}
-	for i := 0; i < len(proofsForWatch); i++ {
-		select {
-		case observedProof := <-proofChan:
-			if observedProof.State != cashu.PROOF_SPENT {
-				t.Fatalf("expected spent proof event state SPENT, got %v", observedProof.State)
-			}
-			if observedProof.Y.PublicKey == nil {
-				t.Fatal("expected proof event Y to be populated")
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out waiting for spent proof event")
 		}
 	}
 }

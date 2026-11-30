@@ -50,11 +50,18 @@ func newWebsocketComplianceServer(t *testing.T) (func() *websocket.Conn, *m.Mint
 	return dial, mint
 }
 
-func wsRequest(id, sub string, filters []string) cashu.WsRequest {
-	return cashu.WsRequest{JsonRpc: "2.0", Method: cashu.Subcribe, Id: idInt(id), Params: cashu.WebRequestParams{Payload: nil, Kind: cashu.ProofStateWs, SubId: sub, Filters: filters}}
+func wsRequest(id int, sub string, filters []string) cashu.WsRequest {
+	return cashu.WsRequest{JsonRpc: "2.0", Method: cashu.Subcribe, Id: id, Params: cashu.WebRequestParams{Payload: nil, Kind: cashu.ProofStateWs, SubId: sub, Filters: filters}}
 }
 
-func idInt(s string) int { var n int; _, _ = fmt.Sscanf(s, "%d", &n); return n }
+func subscribeProof(t *testing.T, conn *websocket.Conn, id int, sub, filter string) {
+	t.Helper()
+	writeWSRequest(t, conn, wsRequest(id, sub, []string{filter}))
+	if got := readWSMessage(t, conn); got["error"] != nil {
+		t.Fatalf("subscribe %q: %#v", sub, got)
+	}
+	readWSMessage(t, conn) // initial snapshot
+}
 
 func writeWSRequest(t *testing.T, conn *websocket.Conn, req cashu.WsRequest) {
 	t.Helper()
@@ -83,12 +90,7 @@ func TestWebsocketMultipleSubscriptionsAndUnsubscribe(t *testing.T) {
 	conn := dial()
 	filter := proofFilter()
 	for i, id := range []string{"one", "two"} {
-		req := wsRequest(fmt.Sprint(i+1), id, []string{filter})
-		writeWSRequest(t, conn, req)
-		if got := readWSMessage(t, conn); got["error"] != nil {
-			t.Fatalf("subscription failed: %#v", got)
-		}
-		readWSMessage(t, conn) // initial snapshot
+		subscribeProof(t, conn, i+1, id, filter)
 	}
 	// Identically filtered subscriptions each receive their own update.
 	_, pub := btcec.PrivKeyFromBytes([]byte{1})
@@ -122,51 +124,34 @@ func TestWebsocketMultipleSubscriptionsAndUnsubscribe(t *testing.T) {
 }
 
 func TestWebsocketConnectionScopedIDsAndLimits(t *testing.T) {
-	dial, mint := newWebsocketComplianceServer(t)
+	dial, _ := newWebsocketComplianceServer(t)
 	first, second := dial(), dial()
 	filter := proofFilter()
 	for _, c := range []*websocket.Conn{first, second} {
-		writeWSRequest(t, c, wsRequest("1", "same", []string{filter}))
-		if readWSMessage(t, c)["error"] != nil {
-			t.Fatal("connection-scoped ID rejected")
-		}
-		readWSMessage(t, c)
+		subscribeProof(t, c, 1, "same", filter)
 	}
 	// Fill to the per-connection subscription cap, verify rejection does not
 	// close the socket, then release a slot and accept a replacement.
 	for i := 1; i < maxSubscriptionsPerConnection; i++ {
-		writeWSRequest(t, first, wsRequest(fmt.Sprint(i+1), fmt.Sprintf("s%d", i), []string{filter}))
-		if readWSMessage(t, first)["error"] != nil {
-			t.Fatalf("subscription %d rejected", i)
-		}
-		readWSMessage(t, first)
+		subscribeProof(t, first, i+1, fmt.Sprintf("s%d", i), filter)
 	}
-	writeWSRequest(t, first, wsRequest("40", "overflow", []string{filter}))
+	writeWSRequest(t, first, wsRequest(40, "overflow", []string{filter}))
 	if readWSMessage(t, first)["error"] == nil {
 		t.Fatal("subscription limit not enforced")
 	}
 	writeWSRequest(t, first, cashu.WsRequest{JsonRpc: "2.0", Method: cashu.Unsubcribe, Id: 41, Params: cashu.WebRequestParams{Payload: nil, Kind: "", SubId: "same", Filters: nil}})
 	readWSMessage(t, first)
-	writeWSRequest(t, first, wsRequest("42", "replacement", []string{filter}))
-	if readWSMessage(t, first)["error"] != nil {
-		t.Fatal("unsubscribe did not release subscription capacity")
-	}
-	readWSMessage(t, first)
-	_ = mint
+	subscribeProof(t, first, 42, "replacement", filter)
 }
 
 func TestWebsocketFailedSnapshotReleasesSubscription(t *testing.T) {
 	dial, _ := newWebsocketComplianceServer(t)
 	conn := dial()
-	writeWSRequest(t, conn, wsRequest("1", "retry", []string{"not-a-public-key"}))
+	writeWSRequest(t, conn, wsRequest(1, "retry", []string{"not-a-public-key"}))
 	if got := readWSMessage(t, conn); got["error"] == nil {
 		t.Fatalf("invalid snapshot filter was accepted: %#v", got)
 	}
-	writeWSRequest(t, conn, wsRequest("2", "retry", []string{proofFilter()}))
-	if got := readWSMessage(t, conn); got["error"] != nil {
-		t.Fatalf("failed snapshot leaked its subscription: %#v", got)
-	}
-	readWSMessage(t, conn)
+	subscribeProof(t, conn, 2, "retry", proofFilter())
 }
 
 func TestWebsocketFilterLimitAndUnsubscribeRelease(t *testing.T) {
@@ -180,43 +165,26 @@ func TestWebsocketFilterLimitAndUnsubscribeRelease(t *testing.T) {
 		filters = append(filters, (cashu.WrappedPublicKey{PublicKey: pub}).ToHex())
 	}
 	for i := 0; i < len(filters); i += 6 {
-		end := i + 6
-		if end > len(filters) {
-			end = len(filters)
-		}
+		end := min(i+6, len(filters))
 		batch := append([]string(nil), filters[i:end]...)
 		if i == 0 {
 			batch = append(batch, batch[0])
 		}
-		req := cashu.WsRequest{JsonRpc: "2.0", Method: cashu.Subcribe, Id: i + 1, Params: cashu.WebRequestParams{Payload: nil, Kind: cashu.ProofStateWs, SubId: fmt.Sprintf("batch-%d", i), Filters: batch}}
-		writeWSRequest(t, conn, req)
+		writeWSRequest(t, conn, wsRequest(i+1, fmt.Sprintf("batch-%d", i), batch))
 		if got := readWSMessage(t, conn); got["error"] != nil {
 			t.Fatalf("valid filter batch rejected: %#v", got)
 		}
-		for range batch[:len(batch)-boolInt(i == 0)] {
+		for range filters[i:end] {
 			readWSMessage(t, conn)
 		}
 	}
-	rejected := wsRequest("90", "overflow", []string{filters[0]})
-	writeWSRequest(t, conn, rejected)
+	writeWSRequest(t, conn, wsRequest(90, "overflow", []string{filters[0]}))
 	if got := readWSMessage(t, conn); got["error"] == nil {
 		t.Fatal("filter limit was not enforced")
 	}
 	writeWSRequest(t, conn, cashu.WsRequest{JsonRpc: "2.0", Method: cashu.Unsubcribe, Id: 91, Params: cashu.WebRequestParams{Payload: nil, Kind: "", SubId: "batch-0", Filters: nil}})
 	readWSMessage(t, conn)
-	rejected.Params.SubId = "replacement"
-	writeWSRequest(t, conn, rejected)
-	if got := readWSMessage(t, conn); got["error"] != nil {
-		t.Fatalf("unsubscribe did not release filter capacity: %#v", got)
-	}
-	readWSMessage(t, conn)
-}
-
-func boolInt(v bool) int {
-	if v {
-		return 1
-	}
-	return 0
+	subscribeProof(t, conn, 90, "replacement", filters[0])
 }
 
 func TestWebsocketDisconnectDetachesOnlyThatConnection(t *testing.T) {
@@ -224,11 +192,7 @@ func TestWebsocketDisconnectDetachesOnlyThatConnection(t *testing.T) {
 	first, second := dial(), dial()
 	filter := proofFilter()
 	for _, conn := range []*websocket.Conn{first, second} {
-		writeWSRequest(t, conn, wsRequest("1", "same", []string{filter}))
-		if readWSMessage(t, conn)["error"] != nil {
-			t.Fatal("subscription rejected")
-		}
-		readWSMessage(t, conn)
+		subscribeProof(t, conn, 1, "same", filter)
 	}
 	_ = first.Close()
 	deadline := time.Now().Add(2 * time.Second)

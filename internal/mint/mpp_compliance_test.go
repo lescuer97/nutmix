@@ -105,11 +105,12 @@ func TestCreateMeltQuoteMPPKeepsExactMillisatoshis(t *testing.T) {
 	db := &mockdb.MockDB{} //nolint:exhaustruct // Empty store is the fixture.
 	m := newMPPMint(backend, db, nil)
 
-	request := cashu.PostMeltQuoteBolt11Request{
-		Request: RegtestRequest,
-		Unit:    cashu.Sat.String(),
-		Options: cashu.PostMeltQuoteBolt11Options{Mpp: map[string]uint64{"amount": 50001}},
+	body := []byte(fmt.Sprintf(`{"request":%q,"unit":"sat","options":{"mpp":{"amount":50001}}}`, RegtestRequest))
+	var request cashu.PostMeltQuoteBolt11Request
+	if err := json.Unmarshal(body, &request); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
 	}
+
 	quote, err := m.CreateMeltQuote(ctx, request, Bolt11)
 	if err != nil {
 		t.Fatalf("CreateMeltQuote: %v", err)
@@ -147,47 +148,6 @@ func TestCreateMeltQuoteMPPKeepsExactMillisatoshis(t *testing.T) {
 	}
 	if backend.paidAmount != cashu.NewAmount(cashu.Msat, 50001) || !backend.paidMPP || final.State != cashu.PAID {
 		t.Fatalf("payment got amount=%+v mpp=%v state=%v, want exact 50001 msat, mpp=true, PAID", backend.paidAmount, backend.paidMPP, final.State)
-	}
-}
-
-// TestMPPEndToEndJSONPreservesExactMillisatoshis exercises the public API
-// semantics from the JSON body through validation, quote creation, storage, and
-// the payment attempt on the reloaded quote.
-func TestMPPEndToEndJSONPreservesExactMillisatoshis(t *testing.T) {
-	ctx := context.Background()
-	backend := newMPPBackend(true)
-	db := &mockdb.MockDB{} //nolint:exhaustruct // Empty store is the fixture.
-	m := newMPPMint(backend, db, nil)
-
-	body := []byte(fmt.Sprintf(`{"request":%q,"unit":"sat","options":{"mpp":{"amount":50001}}}`, RegtestRequest))
-	var request cashu.PostMeltQuoteBolt11Request
-	if err := json.Unmarshal(body, &request); err != nil {
-		t.Fatalf("json.Unmarshal: %v", err)
-	}
-
-	quote, err := m.CreateMeltQuote(ctx, request, Bolt11)
-	if err != nil {
-		t.Fatalf("CreateMeltQuote: %v", err)
-	}
-	if quote.Amount != 51 || quote.AmountMsat != 50001 || !quote.Mpp {
-		t.Fatalf("quote = %+v, want amount 51, amount_msat 50001, mpp", quote)
-	}
-
-	// Reload from the persisted store instead of reusing the in-memory quote.
-	if len(db.MeltRequest) != 1 {
-		t.Fatalf("stored melt requests = %d, want 1", len(db.MeltRequest))
-	}
-	reloaded := db.MeltRequest[0]
-	if reloaded.AmountMsat != 50001 {
-		t.Fatalf("reloaded amount_msat = %d, want 50001", reloaded.AmountMsat)
-	}
-	reloaded.State = cashu.PENDING
-	_, _, err = m.attemptBolt11MeltPayment(ctx, cashu.PostMeltBolt11Request{Quote: reloaded.Quote}, reloaded) //nolint:exhaustruct // Only the quote is needed.
-	if err != nil {
-		t.Fatalf("attemptBolt11MeltPayment: %v", err)
-	}
-	if backend.paidAmount != cashu.NewAmount(cashu.Msat, 50001) {
-		t.Fatalf("payment amount = %+v, want exact 50001 msat", backend.paidAmount)
 	}
 }
 
@@ -260,16 +220,17 @@ func TestCreateMeltQuoteMPPPegOutLimitUsesRequestedAmount(t *testing.T) {
 	ctx := context.Background()
 	limit := 100
 	for _, tc := range []struct {
-		mppAmount *uint64
-		wantErr   error
-		name      string
+		mppAmount  *uint64
+		wantErr    error
+		name       string
+		wantAnyErr bool
 	}{
-		{name: "partial within limit", wantErr: nil, mppAmount: amountPointer(99999)},
-		{name: "partial exactly at limit", wantErr: nil, mppAmount: amountPointer(100000)},
-		{name: "partial over limit", wantErr: cashu.ErrAmountOutsideLimit, mppAmount: amountPointer(100001)},
-		{name: "full invoice over limit", wantErr: cashu.ErrAmountOutsideLimit, mppAmount: nil},
-		{name: "zero partial", wantErr: nil, mppAmount: amountPointer(0)},
-		{name: "partial past invoice", wantErr: nil, mppAmount: amountPointer(1000001)},
+		{name: "partial within limit", wantErr: nil, mppAmount: amountPointer(99999), wantAnyErr: false},
+		{name: "partial exactly at limit", wantErr: nil, mppAmount: amountPointer(100000), wantAnyErr: false},
+		{name: "partial over limit", wantErr: cashu.ErrAmountOutsideLimit, mppAmount: amountPointer(100001), wantAnyErr: false},
+		{name: "full invoice over limit", wantErr: cashu.ErrAmountOutsideLimit, mppAmount: nil, wantAnyErr: false},
+		{name: "zero partial", wantErr: nil, mppAmount: amountPointer(0), wantAnyErr: true},
+		{name: "partial past invoice", wantErr: nil, mppAmount: amountPointer(1000001), wantAnyErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := newMPPBackend(true)
@@ -293,16 +254,9 @@ func TestCreateMeltQuoteMPPPegOutLimitUsesRequestedAmount(t *testing.T) {
 				}
 				return
 			}
-			if tc.mppAmount != nil && *tc.mppAmount == 0 {
-				// A provided zero amount is invalid regardless of the limit.
+			if tc.wantAnyErr {
 				if err == nil {
-					t.Fatal("zero partial accepted, want rejection")
-				}
-				return
-			}
-			if tc.mppAmount != nil && *tc.mppAmount > 1000000 {
-				if err == nil {
-					t.Fatal("partial past invoice accepted, want rejection")
+					t.Fatal("CreateMeltQuote succeeded, want rejection")
 				}
 				return
 			}

@@ -114,6 +114,15 @@ func newBATLifecycle(t *testing.T, secret string) (*batLifecycleDB, string, *min
 	m.Config.MINT_AUTH_BLIND_AUTH_URLS = []string{"/protected"}
 	return db, token, m
 }
+
+func batRouter(m *mint.Mint, handler gin.HandlerFunc) http.Handler {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(BlindAuthMiddleware(m))
+	r.GET("/protected", handler)
+	return r
+}
+
 func requestBAT(r http.Handler, token string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	if token != "" {
@@ -125,11 +134,8 @@ func requestBAT(r http.Handler, token string) *httptest.ResponseRecorder {
 }
 
 func TestBATLifecycleSuccessSpendsProof(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	db, token, m := newBATLifecycle(t, "success")
-	r := gin.New()
-	r.Use(BlindAuthMiddleware(m))
-	r.GET("/protected", func(c *gin.Context) { c.String(200, "ok") })
+	r := batRouter(m, func(c *gin.Context) { c.String(200, "ok") })
 	w := requestBAT(r, token)
 	if w.Code != 200 || w.Body.String() != "ok" {
 		t.Fatalf("response=%d %q", w.Code, w.Body.String())
@@ -141,16 +147,13 @@ func TestBATLifecycleSuccessSpendsProof(t *testing.T) {
 }
 
 func TestBATLifecycleFailuresReleaseReservation(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
 		handler gin.HandlerFunc
 		name    string
 	}{{func(c *gin.Context) { c.Status(400) }, "status"}, {func(c *gin.Context) { _ = c.Error(fmt.Errorf("handler error")); c.Status(200) }, "gin error"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, token, m := newBATLifecycle(t, tc.name)
-			r := gin.New()
-			r.Use(BlindAuthMiddleware(m))
-			r.GET("/protected", tc.handler)
+			r := batRouter(m, tc.handler)
 			w := requestBAT(r, token)
 			if w.Code < 200 {
 				t.Fatalf("status=%d", w.Code)
@@ -158,9 +161,7 @@ func TestBATLifecycleFailuresReleaseReservation(t *testing.T) {
 			if got := db.snapshot(); len(got) != 0 {
 				t.Fatalf("reservation retained: %#v", got)
 			}
-			retry := gin.New()
-			retry.Use(BlindAuthMiddleware(m))
-			retry.GET("/protected", func(c *gin.Context) { c.Status(200) })
+			retry := batRouter(m, func(c *gin.Context) { c.Status(200) })
 			if w := requestBAT(retry, token); w.Code != 200 {
 				t.Fatalf("retry status=%d", w.Code)
 			}
@@ -169,51 +170,38 @@ func TestBATLifecycleFailuresReleaseReservation(t *testing.T) {
 }
 
 func TestBATLifecycleRejectsMalformedOrMissingHeaders(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	_, token, m := newBATLifecycle(t, "bad")
+	_, _, m := newBATLifecycle(t, "bad")
 	for _, tc := range []struct {
 		token  string
 		status int
 	}{{"", 401}, {"auth", 400}} {
-		r := gin.New()
-		r.Use(BlindAuthMiddleware(m))
-		r.GET("/protected", func(c *gin.Context) { c.Status(200) })
+		r := batRouter(m, func(c *gin.Context) { c.Status(200) })
 		if w := requestBAT(r, tc.token); w.Code != tc.status {
 			t.Fatalf("token %q status=%d want %d", tc.token, w.Code, tc.status)
 		}
 	}
-	_ = token
 }
 
 func TestBATLifecycleRejectsNullPointHeader(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	_, _, m := newBATLifecycle(t, "null-point")
 	encoded, err := json.Marshal(cashu.AuthProof{Id: "auth-keyset", Secret: "null-point"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := gin.New()
-	r.Use(BlindAuthMiddleware(m))
-	r.GET("/protected", func(c *gin.Context) { c.Status(200) })
+	r := batRouter(m, func(c *gin.Context) { c.Status(200) })
 	if w := requestBAT(r, "authA"+base64.URLEncoding.EncodeToString(encoded)); w.Code != 400 {
 		t.Fatalf("response status=%d, want 400", w.Code)
 	}
 }
 
 func TestBATLifecycleConcurrentReservationRejectsSecondRequest(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	db, token, m := newBATLifecycle(t, "concurrent")
 	entered, release := make(chan struct{}), make(chan struct{})
-	r := gin.New()
-	r.Use(BlindAuthMiddleware(m))
-	r.GET("/protected", func(c *gin.Context) { close(entered); <-release; c.Status(400) })
-	first := httptest.NewRecorder()
+	r := batRouter(m, func(c *gin.Context) { close(entered); <-release; c.Status(400) })
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		req := httptest.NewRequest(http.MethodGet, "/protected", nil)
-		req.Header.Set("Blind-auth", token)
-		r.ServeHTTP(first, req)
+		requestBAT(r, token)
 	}()
 	<-entered
 	if w := requestBAT(r, token); w.Code != 400 {

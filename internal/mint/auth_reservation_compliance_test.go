@@ -15,7 +15,6 @@ func TestBATReservationRejectsMissingPointAndFieldsBeforeDependencies(t *testing
 	for _, proof := range []cashu.AuthProof{
 		{Id: "auth", Secret: "s"},
 		{C: cashu.WrappedPublicKey{PublicKey: pub}, Secret: "s"},
-		{C: cashu.WrappedPublicKey{PublicKey: pub}, Secret: "s"},
 		{C: cashu.WrappedPublicKey{PublicKey: pub}, Id: "auth"},
 	} {
 		if _, err := m.ReserveAuthBlindToken(proof); !errors.Is(err, cashu.ErrInvalidAuthToken) {

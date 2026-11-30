@@ -9,9 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lescuer97/nutmix/api/cashu"
-	"github.com/lescuer97/nutmix/internal/database"
-	"github.com/lescuer97/nutmix/internal/lightning"
-	"github.com/lescuer97/nutmix/internal/signer"
 )
 
 // mintPaidEventDB adds the mint-request surface used by mint quote
@@ -75,31 +72,6 @@ func newMintPaidEventMintQuote(quoteId string, state cashu.ACTION_STATE) cashu.M
 	}
 }
 
-func newMintPaidEventMint(db database.MintDB, backend lightning.LightningBackend, observer *Observer) *Mint {
-	keyset := cashu.BasicKeysetResponse{Id: meltEventKeysetId, Unit: cashu.Sat.String(), InputFeePpk: 0} //nolint:exhaustruct // Only validation fields matter.
-	sig := &meltEventSigner{                                                                             //nolint:exhaustruct // Only the keysets are needed.
-		keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{keyset}},
-	}
-	return &Mint{ //nolint:exhaustruct // Only the collaborating pieces are used.
-		MintDB:           db,
-		Signer:           sig,
-		LightningBackend: backend,
-		Observer:         observer,
-	}
-}
-
-func drainMintPaidEventQuotes(ch chan cashu.MintRequestDB) []cashu.MintRequestDB {
-	var quotes []cashu.MintRequestDB
-	for {
-		select {
-		case event := <-ch:
-			quotes = append(quotes, event)
-		default:
-			return quotes
-		}
-	}
-}
-
 // TestMintPaidEventsReconcileEmitsPaidAfterCommit verifies that reconciling a
 // stale unpaid quote the backend settled publishes a single PAID mint event
 // only after the state-change commit.
@@ -114,7 +86,7 @@ func TestMintPaidEventsReconcileEmitsPaidAfterCommit(t *testing.T) {
 	emittedAtCommit := -1
 	db.onCommit = func() { emittedAtCommit = len(mintCh) }
 
-	mint := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 
 	reconciled, err := mint.reconcileBolt11MintQuoteState(context.Background(), quote, Bolt11)
 	if err != nil {
@@ -127,7 +99,7 @@ func TestMintPaidEventsReconcileEmitsPaidAfterCommit(t *testing.T) {
 		t.Fatalf("mint event already queued at commit time (len %d), want none", emittedAtCommit)
 	}
 
-	events := drainMintPaidEventQuotes(mintCh)
+	events := drainEvents(mintCh)
 	if len(events) != 1 || events[0].State != cashu.PAID || events[0].Quote != quote.Quote {
 		t.Fatalf("mint events = %+v, want a single PAID event for %q", events, quote.Quote)
 	}
@@ -146,7 +118,7 @@ func TestMintPaidEventsReconcileSkipsAlreadyPaid(t *testing.T) {
 	mintCh := make(chan cashu.MintRequestDB, 4)
 	observer.AddMintWatch(quoteId, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
 
-	mint := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 
 	reconciled, err := mint.reconcileBolt11MintQuoteState(context.Background(), stale, Bolt11)
 	if err != nil {
@@ -155,7 +127,7 @@ func TestMintPaidEventsReconcileSkipsAlreadyPaid(t *testing.T) {
 	if reconciled.State != cashu.PAID {
 		t.Fatalf("reconciled state = %q, want PAID", reconciled.State)
 	}
-	if events := drainMintPaidEventQuotes(mintCh); len(events) != 0 {
+	if events := drainEvents(mintCh); len(events) != 0 {
 		t.Fatalf("mint events = %+v, want none for an already paid quote", events)
 	}
 }
@@ -171,12 +143,12 @@ func TestMintPaidEventsReconcileNoEventWhenCommitFails(t *testing.T) {
 	mintCh := make(chan cashu.MintRequestDB, 4)
 	observer.AddMintWatch(quote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
 
-	mint := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 
 	if _, err := mint.reconcileBolt11MintQuoteState(context.Background(), quote, Bolt11); err == nil {
 		t.Fatal("reconcileBolt11MintQuoteState() error = nil, want commit error")
 	}
-	if events := drainMintPaidEventQuotes(mintCh); len(events) != 0 {
+	if events := drainEvents(mintCh); len(events) != 0 {
 		t.Fatalf("mint events = %+v, want none after a failed commit", events)
 	}
 }
@@ -187,7 +159,7 @@ func TestMintPaidEventsReconcileNilObserverIsSafe(t *testing.T) {
 	quote := newMintPaidEventMintQuote("mint-paid-reconcile-nil", cashu.UNPAID)
 	db := newMintPaidEventDB(quote)
 
-	mint := newMintPaidEventMint(db, newMeltEventSuccessBackend(), nil)
+	mint := newEventMint(db, newMeltEventSuccessBackend(), nil)
 
 	reconciled, err := mint.reconcileBolt11MintQuoteState(context.Background(), quote, Bolt11)
 	if err != nil {
@@ -219,7 +191,7 @@ func TestMintPaidEventsInternalSettlementEmitsPaidWithMeltEvents(t *testing.T) {
 	observer.AddMeltWatch(meltQuote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
 	observer.AddMintWatch(mintQuote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
 
-	mint := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
 
 	if _, err := mint.reserveMeltInputsAndMarkPending(context.Background(), request); err != nil {
@@ -229,10 +201,10 @@ func TestMintPaidEventsInternalSettlementEmitsPaidWithMeltEvents(t *testing.T) {
 	if states := drainMeltEventProofStates(proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_PENDING}) {
 		t.Fatalf("proof event states = %v, want [PENDING]", states)
 	}
-	if quotes := drainMeltEventQuotes(meltCh); len(quotes) != 1 || quotes[0].State != cashu.PAID {
+	if quotes := drainEvents(meltCh); len(quotes) != 1 || quotes[0].State != cashu.PAID {
 		t.Fatalf("melt events = %+v, want a single PAID event", quotes)
 	}
-	mintEvents := drainMintPaidEventQuotes(mintCh)
+	mintEvents := drainEvents(mintCh)
 	if len(mintEvents) != 1 || mintEvents[0].State != cashu.PAID || mintEvents[0].Quote != mintQuote.Quote {
 		t.Fatalf("mint events = %+v, want a single PAID event for %q", mintEvents, mintQuote.Quote)
 	}
@@ -265,17 +237,17 @@ func TestMintPaidEventsInternalSettlementNoEventWhenCommitFails(t *testing.T) {
 	observer.AddMeltWatch(meltQuote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
 	observer.AddMintWatch(mintQuote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
 
-	mint := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
 
 	if _, err := mint.reserveMeltInputsAndMarkPending(context.Background(), request); err == nil {
 		t.Fatal("reserveMeltInputsAndMarkPending() error = nil, want commit error")
 	}
 
-	if events := drainMintPaidEventQuotes(mintCh); len(events) != 0 {
+	if events := drainEvents(mintCh); len(events) != 0 {
 		t.Fatalf("mint events = %+v, want none after a failed commit", events)
 	}
-	if events := drainMeltEventQuotes(meltCh); len(events) != 0 {
+	if events := drainEvents(meltCh); len(events) != 0 {
 		t.Fatalf("melt events = %+v, want none after a failed commit", events)
 	}
 }
@@ -299,16 +271,16 @@ func TestMintPaidEventsInternalSettlementSnapshotFailureRollsBack(t *testing.T) 
 	observer.AddMeltWatch(meltQuote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
 	observer.AddMintWatch(mintQuote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
 
-	mint := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
 
 	if _, err := mint.reserveMeltInputsAndMarkPending(context.Background(), request); err == nil {
 		t.Fatal("reserveMeltInputsAndMarkPending() error = nil, want snapshot read error")
 	}
-	if events := drainMintPaidEventQuotes(mintCh); len(events) != 0 {
+	if events := drainEvents(mintCh); len(events) != 0 {
 		t.Fatalf("mint events = %+v, want none after a failed snapshot", events)
 	}
-	if events := drainMeltEventQuotes(meltCh); len(events) != 0 {
+	if events := drainEvents(meltCh); len(events) != 0 {
 		t.Fatalf("melt events = %+v, want none after a failed snapshot", events)
 	}
 }
@@ -325,7 +297,7 @@ func TestMintPaidEventsInternalSettlementNilObserverSkipsExtraRead(t *testing.T)
 
 	proof := newMeltEventProof(t)
 
-	mint := newMintPaidEventMint(db, newMeltEventSuccessBackend(), nil)
+	mint := newEventMint(db, newMeltEventSuccessBackend(), nil)
 	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
 
 	quote, err := mint.reserveMeltInputsAndMarkPending(context.Background(), request)

@@ -33,7 +33,6 @@ type swapEventDB struct { //nolint:govet // Test double field order is not perfo
 	commitErrAt        int
 	rollbackErr        error
 	saveRestoreSigsErr error
-	deleteErr          error
 
 	committed map[string]cashu.ProofState
 	deleted   map[string]bool
@@ -132,9 +131,6 @@ func (db *swapEventDB) SaveRestoreSigs(pgx.Tx, []cashu.RecoverSigDB) error {
 }
 
 func (db *swapEventDB) DeleteProofs(_ pgx.Tx, proofs cashu.Proofs) error {
-	if db.deleteErr != nil {
-		return db.deleteErr
-	}
 	db.staged = append(db.staged, swapEventOp{kind: "delete", keys: proofStateKeys(proofs)}) //nolint:exhaustruct // Deletes carry no state.
 	return nil
 }
@@ -171,8 +167,6 @@ func (s *swapEventSigner) SignBlindMessages(messages []cashu.BlindedMessage) ([]
 }
 
 type swapEventRun struct { //nolint:govet // Test double field order is not performance critical.
-	mint              *Mint
-	db                *swapEventDB
 	events            chan cashu.Proof
 	firstEvent        *cashu.Proof
 	stateAtFirstEvent cashu.ProofState
@@ -232,7 +226,7 @@ func runSwapEvents(t *testing.T, db *swapEventDB, signErr error) swapEventRun {
 		signErr: signErr,
 	}
 
-	run := swapEventRun{db: db, events: events, proofY: proofY} //nolint:exhaustruct // Remaining fields are filled during the run.
+	run := swapEventRun{events: events, proofY: proofY} //nolint:exhaustruct // Remaining fields are filled during the run.
 	sig.signHook = func() {
 		select {
 		case event := <-events:
@@ -245,13 +239,12 @@ func runSwapEvents(t *testing.T, db *swapEventDB, signErr error) swapEventRun {
 	}
 
 	mint := Mint{MintDB: db, Signer: sig, Observer: &observer} //nolint:exhaustruct // Only the collaborating pieces are used.
-	run.mint = &mint
 	_, run.err = mint.ExecuteSwap(context.Background(), request)
 	return run
 }
 
-func drainProofEvents(ch chan cashu.Proof) []cashu.Proof {
-	var events []cashu.Proof
+func drainEvents[T any](ch <-chan T) []T {
+	var events []T
 	for {
 		select {
 		case event := <-ch:
@@ -306,7 +299,7 @@ func TestExecuteSwapEmitsPendingThenSpent(t *testing.T) {
 		t.Fatal("proof was deleted before the pending event")
 	}
 
-	assertEventStates(t, drainProofEvents(run.events), []cashu.ProofState{cashu.PROOF_SPENT})
+	assertEventStates(t, drainEvents(run.events), []cashu.ProofState{cashu.PROOF_SPENT})
 	if db.committed[run.proofY] != cashu.PROOF_SPENT {
 		t.Fatalf("committed proof state = %q, want SPENT", db.committed[run.proofY])
 	}
@@ -326,7 +319,7 @@ func TestExecuteSwapEmitsUnspentAfterConfirmedCleanup(t *testing.T) {
 		t.Fatalf("first event = %+v, want PENDING", run.firstEvent)
 	}
 
-	assertEventStates(t, drainProofEvents(run.events), []cashu.ProofState{cashu.PROOF_UNSPENT})
+	assertEventStates(t, drainEvents(run.events), []cashu.ProofState{cashu.PROOF_UNSPENT})
 	if _, exists := db.committed[run.proofY]; exists {
 		t.Fatalf("committed proof still present after cleanup: %q", db.committed[run.proofY])
 	}
@@ -350,7 +343,7 @@ func TestExecuteSwapEmitsUnspentAfterRolledBackSpend(t *testing.T) {
 		t.Fatalf("first event = %+v, want PENDING", run.firstEvent)
 	}
 
-	assertEventStates(t, drainProofEvents(run.events), []cashu.ProofState{cashu.PROOF_UNSPENT})
+	assertEventStates(t, drainEvents(run.events), []cashu.ProofState{cashu.PROOF_UNSPENT})
 	if _, exists := db.committed[run.proofY]; exists {
 		t.Fatal("proof still committed after rolled back spend")
 	}
@@ -369,7 +362,7 @@ func TestExecuteSwapNoEventWhenReservationCommitFails(t *testing.T) {
 	if run.firstEvent != nil {
 		t.Fatalf("unexpected event before failed reservation commit: %+v", run.firstEvent)
 	}
-	if events := drainProofEvents(run.events); len(events) != 0 {
+	if events := drainEvents(run.events); len(events) != 0 {
 		t.Fatalf("events = %v, want none", eventStates(events))
 	}
 }
@@ -387,7 +380,7 @@ func TestExecuteSwapNoUnspentWhenCleanupCommitFails(t *testing.T) {
 	if run.firstEvent == nil || run.firstEvent.State != cashu.PROOF_PENDING {
 		t.Fatalf("first event = %+v, want PENDING", run.firstEvent)
 	}
-	if events := drainProofEvents(run.events); len(events) != 0 {
+	if events := drainEvents(run.events); len(events) != 0 {
 		t.Fatalf("events after failed cleanup commit = %v, want none", eventStates(events))
 	}
 	if _, exists := db.committed[run.proofY]; !exists {
@@ -410,7 +403,7 @@ func TestExecuteSwapNoUnspentWhenSpendCommitAmbiguous(t *testing.T) {
 	if run.firstEvent == nil || run.firstEvent.State != cashu.PROOF_PENDING {
 		t.Fatalf("first event = %+v, want PENDING", run.firstEvent)
 	}
-	if events := drainProofEvents(run.events); len(events) != 0 {
+	if events := drainEvents(run.events); len(events) != 0 {
 		t.Fatalf("events after ambiguous commit = %v, want none", eventStates(events))
 	}
 	if db.committed[run.proofY] != cashu.PROOF_PENDING {

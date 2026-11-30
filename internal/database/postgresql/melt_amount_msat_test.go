@@ -1,10 +1,12 @@
 package postgresql
 
 import (
+	"context"
 	"math"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/lescuer97/nutmix/api/cashu"
 )
 
@@ -34,36 +36,10 @@ func TestSaveAndGetMeltRequestPreservesExactAmountMsat(t *testing.T) {
 		Mpp:             true,
 	}
 
-	tx, err := db.GetTx(ctx)
-	if err != nil {
-		t.Fatalf("GetTx: %v", err)
-	}
-	if err := db.SaveMeltRequest(tx, quote); err != nil {
-		t.Fatalf("SaveMeltRequest: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("Commit: %v", err)
-	}
-
-	readTx, err := db.GetTx(ctx)
-	if err != nil {
-		t.Fatalf("GetTx: %v", err)
-	}
-	defer func() { _ = readTx.Rollback(ctx) }()
-
-	stored, err := db.GetMeltRequestById(readTx, quote.Quote)
-	if err != nil {
-		t.Fatalf("GetMeltRequestById: %v", err)
-	}
-	if stored.AmountMsat != 50001 {
-		t.Errorf("stored amount_msat = %d, want 50001", stored.AmountMsat)
-	}
-	if stored.Amount != 51 {
-		t.Errorf("stored amount = %d, want 51", stored.Amount)
-	}
-	if !stored.Mpp {
-		t.Errorf("stored mpp = false, want true")
-	}
+	commitTestTx(t, db, func(tx pgx.Tx) error {
+		return db.SaveMeltRequest(tx, quote)
+	})
+	assertMeltQuoteAmounts(t, db, ctx, since, quote.Quote, 50001)
 
 	byState, err := db.GetMeltQuotesByState(cashu.UNPAID)
 	if err != nil {
@@ -71,17 +47,6 @@ func TestSaveAndGetMeltRequestPreservesExactAmountMsat(t *testing.T) {
 	}
 	if len(byState) != 1 || byState[0].AmountMsat != 50001 {
 		t.Fatalf("GetMeltQuotesByState amount_msat mismatch: %+v", byState)
-	}
-
-	byTime, err := db.GetMeltRequestsByTime(ctx, since)
-	if err != nil {
-		t.Fatalf("GetMeltRequestsByTime: %v", err)
-	}
-	if len(byTime) != 1 {
-		t.Fatalf("GetMeltRequestsByTime returned %d quotes, want 1 at inclusive cutoff", len(byTime))
-	}
-	if got := byTime[0]; got.Quote != quote.Quote || got.AmountMsat != 50001 || got.Amount != 51 || !got.Mpp {
-		t.Errorf("GetMeltRequestsByTime exact amount mismatch: %+v", got)
 	}
 }
 
@@ -134,38 +99,35 @@ func TestLegacyMeltRequestAmountMsatDefaultsToZero(t *testing.T) {
 	now := since.Unix()
 
 	// Insert as a pre-migration row would look: no amount_msat value supplied.
-	tx, err := db.GetTx(ctx)
-	if err != nil {
-		t.Fatalf("GetTx: %v", err)
-	}
-	_, err = tx.Exec(ctx,
-		"INSERT INTO melt_request (quote, request, fee_reserve, expiry, unit, amount, melted, state, payment_preimage, seen_at, mpp, fee_paid, checking_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
-		"legacy-mpp-quote", "lnbc-legacy", 2, now+900, cashu.Sat.String(), 51, false, cashu.PENDING, "", now, true, 0, "legacy-checking")
-	if err != nil {
-		t.Fatalf("insert legacy melt request: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("Commit: %v", err)
-	}
+	commitTestTx(t, db, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx,
+			"INSERT INTO melt_request (quote, request, fee_reserve, expiry, unit, amount, melted, state, payment_preimage, seen_at, mpp, fee_paid, checking_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+			"legacy-mpp-quote", "lnbc-legacy", 2, now+900, cashu.Sat.String(), 51, false, cashu.PENDING, "", now, true, 0, "legacy-checking")
+		return err
+	})
+	assertMeltQuoteAmounts(t, db, ctx, since, "legacy-mpp-quote", 0)
+}
 
+func assertMeltQuoteAmounts(t *testing.T, db Postgresql, ctx context.Context, since time.Time, quoteID string, wantMsat uint64) {
+	t.Helper()
 	readTx, err := db.GetTx(ctx)
 	if err != nil {
 		t.Fatalf("GetTx: %v", err)
 	}
 	defer func() { _ = readTx.Rollback(ctx) }()
 
-	stored, err := db.GetMeltRequestById(readTx, "legacy-mpp-quote")
+	stored, err := db.GetMeltRequestById(readTx, quoteID)
 	if err != nil {
 		t.Fatalf("GetMeltRequestById: %v", err)
 	}
-	if stored.AmountMsat != 0 {
-		t.Errorf("legacy amount_msat = %d, want 0 sentinel", stored.AmountMsat)
+	if stored.AmountMsat != wantMsat {
+		t.Errorf("stored amount_msat = %d, want %d", stored.AmountMsat, wantMsat)
 	}
 	if stored.Amount != 51 {
-		t.Errorf("legacy amount changed to %d, want unchanged 51", stored.Amount)
+		t.Errorf("stored amount = %d, want 51", stored.Amount)
 	}
 	if !stored.Mpp {
-		t.Errorf("legacy mpp = false, want true")
+		t.Errorf("stored mpp = false, want true")
 	}
 
 	byTime, err := db.GetMeltRequestsByTime(ctx, since)
@@ -175,7 +137,7 @@ func TestLegacyMeltRequestAmountMsatDefaultsToZero(t *testing.T) {
 	if len(byTime) != 1 {
 		t.Fatalf("GetMeltRequestsByTime returned %d quotes, want 1 at inclusive cutoff", len(byTime))
 	}
-	if got := byTime[0]; got.Quote != "legacy-mpp-quote" || got.AmountMsat != 0 || got.Amount != 51 || !got.Mpp {
-		t.Errorf("GetMeltRequestsByTime legacy zero sentinel mismatch: %+v", got)
+	if got := byTime[0]; got.Quote != quoteID || got.AmountMsat != wantMsat || got.Amount != 51 || !got.Mpp {
+		t.Errorf("GetMeltRequestsByTime amount mismatch for %s (want %d msat): %+v", quoteID, wantMsat, got)
 	}
 }

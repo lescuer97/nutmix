@@ -68,12 +68,7 @@ func TestSubscriptionSnapshotPostgresRowLockOrdering(t *testing.T) {
 	issued := make(chan error, 1)
 	go func() {
 		close(started)
-		request := cashu.PostMintBolt11Request{Quote: quote.Quote, Signature: nil, Outputs: nil}
-		reserved, err := m.reserveMintQuoteForIssuance(ctx, request)
-		if err == nil {
-			_, err = m.signMintOutputsAndMarkIssued(ctx, request, reserved)
-		}
-		issued <- err
+		issued <- issueEmptyMintQuote(ctx, m, quote.Quote)
 	}()
 	<-started
 	close(db.release)

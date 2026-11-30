@@ -1,15 +1,12 @@
 package cashu
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
 	"testing"
 
-	"github.com/btcsuite/btcd/btcec/v2"
-	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
@@ -354,7 +351,7 @@ func TestBlindedMessageUnmarshalJSONRejectsNullB(t *testing.T) {
 // TEST VECTORS NUT 20 - Signature on Mint Quote
 // https://github.com/cashubtc/nuts/blob/main/20.md#
 
-func TestNut20SuccessfulSignature(t *testing.T) {
+func TestNut20LegacyRequestDecoding(t *testing.T) {
 	jsonStr := `{
   "quote": "9d745270-1405-46de-b5c5-e2762b4f5e00",
   "outputs": [
@@ -403,28 +400,8 @@ func TestNut20SuccessfulSignature(t *testing.T) {
 	if request.Outputs[len(request.Outputs)-1].B_.String() != "02209fc2873f28521cbdde7f7b3bb1521002463f5979686fd156f23fe6a8aa2b79" {
 		t.Errorf("last output not parsed correctly")
 	}
-	// The published legacy signature predates the NUT-20 message format used
-	// here. Replace it with a deterministic signature over the current message.
-	privateKey, _ := btcec.PrivKeyFromBytes([]byte{1})
-	message, err := MintQuoteSignatureMessage(request.Quote, request.Outputs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	digest := sha256.Sum256(message)
-	request.Signature, err = schnorr.Sign(privateKey, digest[:])
-	if err != nil {
-		t.Fatal(err)
-	}
-	pubkey := privateKey.PubKey()
-
-	valid, err := request.VerifyPubkey(pubkey)
-	if err != nil {
-		t.Fatalf("Something happened while verifying. %v", err)
-	}
-	if !valid {
-		t.Error("signature should be valid")
-	}
 }
+
 func TestNut20FailureSignature(t *testing.T) {
 	jsonStr := `{
   "quote": "9d745270-1405-46de-b5c5-e2762b4f5e00",

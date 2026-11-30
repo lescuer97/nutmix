@@ -97,7 +97,7 @@ func TestReviewMeltSameInputRetryRejectsStaleGeneration(t *testing.T) {
 			observer := newObserverForTest()
 			events := make(chan cashu.Proof, 8)
 			observer.AddProofWatch(proofs[0].Y.ToHex(), ProofWatchChannel{Channel: events, SubId: "review"})
-			m := newMeltEventMint(db, backend, &observer)
+			m := newEventMint(db, backend, &observer)
 			sig := reviewSigner{Signer: nil, verify: nil, sign: nil}
 			if phase == "finalization" {
 				sig.sign = func() { close(entered); <-release }
@@ -200,8 +200,7 @@ func TestReviewBlockingSignerAllowsUnrelatedSnapshotAndTransition(t *testing.T) 
 			base.proofs[unrelated.Y.ToHex()] = unrelated
 			db := &reviewTxDB{meltEventDB: base, open: make(map[pgx.Tx]bool), afterCommit: nil, commitError: nil}
 			observer := newObserverForTest()
-			m := newMeltEventMint(base, reviewBackend{meltEventBackend: newMeltEventSuccessBackend(), check: func() lightning.PaymentStatus { return lightning.SETTLED }, pay: nil}, &observer)
-			m.MintDB = db
+			m := newEventMint(db, reviewBackend{meltEventBackend: newMeltEventSuccessBackend(), check: func() lightning.PaymentStatus { return lightning.SETTLED }, pay: nil}, &observer)
 			entered, release := make(chan struct{}), make(chan struct{})
 			openAtSigner := make(chan int, 1)
 			block := func() {
@@ -268,7 +267,7 @@ func TestReviewBlockingSignerAllowsUnrelatedSnapshotAndTransition(t *testing.T) 
 func TestReviewMeltSnapshotRetainsMatchingRefreshedChange(t *testing.T) {
 	db, _, request := reviewPendingMelt(t)
 	observer := newObserverForTest()
-	m := newMeltEventMint(db, reviewBackend{meltEventBackend: newMeltEventSuccessBackend(), check: func() lightning.PaymentStatus { return lightning.SETTLED }, pay: nil}, &observer)
+	m := newEventMint(db, reviewBackend{meltEventBackend: newMeltEventSuccessBackend(), check: func() lightning.PaymentStatus { return lightning.SETTLED }, pay: nil}, &observer)
 	m.Signer = reviewSigner{Signer: nil, sign: nil, verify: nil}
 	snapshot, err := m.SnapshotAndWatch(context.Background(), cashu.Bolt11MeltQuote, []string{request.Quote}, "change")
 	if err != nil {
@@ -296,8 +295,7 @@ func TestReviewMeltSnapshotDoesNotAttachChangeToDifferentSettlement(t *testing.T
 		}
 	}
 	observer := newObserverForTest()
-	m := newMeltEventMint(base, reviewBackend{meltEventBackend: newMeltEventSuccessBackend(), check: func() lightning.PaymentStatus { return lightning.SETTLED }, pay: nil}, &observer)
-	m.MintDB = db
+	m := newEventMint(db, reviewBackend{meltEventBackend: newMeltEventSuccessBackend(), check: func() lightning.PaymentStatus { return lightning.SETTLED }, pay: nil}, &observer)
 	m.Signer = reviewSigner{Signer: nil, sign: nil, verify: nil}
 	snapshot, err := m.SnapshotAndWatch(context.Background(), cashu.Bolt11MeltQuote, []string{request.Quote}, "different")
 	if err != nil {
@@ -316,7 +314,7 @@ func TestReviewMeltSnapshotDoesNotAttachChangeToDifferentSettlement(t *testing.T
 func TestReviewSameReservationUpdateDoesNotInvalidateSettlement(t *testing.T) {
 	db, _, request := reviewPendingMelt(t)
 	entered, release := make(chan struct{}), make(chan struct{})
-	m := newMeltEventMint(db, reviewBackend{
+	m := newEventMint(db, reviewBackend{
 		meltEventBackend: newMeltEventSuccessBackend(),
 		check: func() lightning.PaymentStatus {
 			close(entered)
@@ -360,7 +358,7 @@ func TestReviewDefiniteReservationRollbackDoesNotAdvanceGeneration(t *testing.T)
 	db.quote.State = cashu.UNPAID
 	db.proofs = make(map[string]cashu.Proof)
 	db.commitErrAt = 1
-	m := newMeltEventMint(db, newMeltEventSuccessBackend(), nil)
+	m := newEventMint(db, newMeltEventSuccessBackend(), nil)
 	op := m.beginMeltOperation(request.Quote)
 	if _, err := m.reserveMeltInputsAndMarkPending(context.Background(), request); err == nil {
 		t.Fatal("expected reservation commit failure")
@@ -381,7 +379,7 @@ func TestReviewInitialReadCapturesReservationUnderLock(t *testing.T) {
 	db, _, request := reviewPendingMelt(t)
 	db.quote.State = cashu.UNPAID
 	db.proofs = make(map[string]cashu.Proof)
-	m := newMeltEventMint(db, newMeltEventSuccessBackend(), nil)
+	m := newEventMint(db, newMeltEventSuccessBackend(), nil)
 	op := m.beginMeltOperation(request.Quote)
 	if _, err := m.reserveMeltInputsAndMarkPending(context.Background(), request); err != nil {
 		t.Fatal(err)
@@ -408,8 +406,7 @@ func TestReviewAmbiguousAppliedReservationFencesOldPaymentResult(t *testing.T) {
 	base.proofs = make(map[string]cashu.Proof)
 	base.rollbackErr = pgx.ErrTxClosed
 	db := &reviewTxDB{meltEventDB: base, open: make(map[pgx.Tx]bool), afterCommit: nil, commitError: errors.New("commit response lost")}
-	m := newMeltEventMint(base, newMeltEventSuccessBackend(), nil)
-	m.MintDB = db
+	m := newEventMint(db, newMeltEventSuccessBackend(), nil)
 	old := m.beginMeltOperation(request.Quote)
 	if _, err := m.reserveMeltInputsAndMarkPending(context.Background(), request); err == nil {
 		t.Fatal("ambiguous commit unexpectedly reported success")
@@ -429,7 +426,7 @@ func TestReviewAmbiguousAppliedReservationFencesOldPaymentResult(t *testing.T) {
 
 func TestReviewMeltOperationCleanupAndCommitFence(t *testing.T) {
 	db, _, request := reviewPendingMelt(t)
-	m := newMeltEventMint(db, newMeltEventSuccessBackend(), nil)
+	m := newEventMint(db, newMeltEventSuccessBackend(), nil)
 	old := m.beginMeltOperation(request.Quote)
 	other := m.beginMeltOperation("unrelated")
 	db.quote.State = cashu.UNPAID

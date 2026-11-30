@@ -20,30 +20,9 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
-type mppAmountLightningServer struct {
-	lnrpc.UnimplementedLightningServer
-	queryRoutesRequest *lnrpc.QueryRoutesRequest
-}
-
-func (s *mppAmountLightningServer) QueryRoutes(_ context.Context, request *lnrpc.QueryRoutesRequest) (*lnrpc.QueryRoutesResponse, error) {
-	s.queryRoutesRequest = request
-	return &lnrpc.QueryRoutesResponse{Routes: []*lnrpc.Route{{Hops: []*lnrpc.Hop{{}}}}}, nil //nolint:exhaustruct
-}
-
-type mppAmountRouterServer struct {
-	routerrpc.UnimplementedRouterServer
-}
-
-func (s *mppAmountRouterServer) SendToRouteV2(_ context.Context, _ *routerrpc.SendToRouteRequest) (*lnrpc.HTLCAttempt, error) {
-	return &lnrpc.HTLCAttempt{ //nolint:exhaustruct
-		Status:   lnrpc.HTLCAttempt_SUCCEEDED,
-		Route:    &lnrpc.Route{}, //nolint:exhaustruct
-		Preimage: make([]byte, 32),
-	}, nil
-}
-
-func TestLNDMPPUsesPrincipalAmountAndMsatQueryUnits(t *testing.T) {
-	invoiceString, err := CreateMockInvoice(cashu.NewAmount(cashu.Sat, 100), "mpp amount", chaincfg.MainNetParams, cashu.ExpiryTimeMinUnit(15))
+func mppTestInvoice(t *testing.T) (string, *zpay32.Invoice) {
+	t.Helper()
+	invoiceString, err := CreateMockInvoice(cashu.NewAmount(cashu.Sat, 100), "mpp test", chaincfg.MainNetParams, cashu.ExpiryTimeMinUnit(15))
 	if err != nil {
 		t.Fatalf("CreateMockInvoice: %v", err)
 	}
@@ -51,6 +30,20 @@ func TestLNDMPPUsesPrincipalAmountAndMsatQueryUnits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("zpay32.Decode: %v", err)
 	}
+	return invoiceString, invoice
+}
+
+func mppTwoHopRoute() *lnrpc.Route {
+	return &lnrpc.Route{ //nolint:exhaustruct
+		Hops: []*lnrpc.Hop{
+			{PubKey: "hop0"}, //nolint:exhaustruct
+			{PubKey: "hop1"}, //nolint:exhaustruct
+		},
+	}
+}
+
+func TestLNDMPPUsesPrincipalAmountAndMsatQueryUnits(t *testing.T) {
+	invoiceString, invoice := mppTestInvoice(t)
 
 	tests := []struct {
 		name         string
@@ -64,22 +57,8 @@ func TestLNDMPPUsesPrincipalAmountAndMsatQueryUnits(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			listener := bufconn.Listen(1024 * 1024)
-			server := grpc.NewServer()
-			lightningServer := &mppAmountLightningServer{} //nolint:exhaustruct
-			lnrpc.RegisterLightningServer(server, lightningServer)
-			routerrpc.RegisterRouterServer(server, &mppAmountRouterServer{}) //nolint:exhaustruct
-			go func() { _ = server.Serve(listener) }()
-			t.Cleanup(server.Stop)
-
-			conn, err := grpc.NewClient("passthrough:///bufnet",
-				grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }),
-				grpc.WithTransportCredentials(insecure.NewCredentials()),
-			)
-			if err != nil {
-				t.Fatalf("grpc.NewClient: %v", err)
-			}
-			t.Cleanup(func() { _ = conn.Close() })
+			lightningServer := &mppRouteSafetyLightningServer{routes: []*lnrpc.Route{mppTwoHopRoute()}} //nolint:exhaustruct
+			conn := startMPPRouteSafetyBackend(t, lightningServer, &mppRouteSafetyRouterServer{})       //nolint:exhaustruct
 
 			response, err := (LndGrpcWallet{grpcClient: conn}).PayInvoice( //nolint:exhaustruct
 				cashu.MeltRequestDB{Request: invoiceString}, invoice, tt.feeReserve, true, tt.amount, //nolint:exhaustruct
@@ -90,10 +69,13 @@ func TestLNDMPPUsesPrincipalAmountAndMsatQueryUnits(t *testing.T) {
 			if response.PaymentState != SETTLED {
 				t.Errorf("PaymentState = %v, want %v", response.PaymentState, SETTLED)
 			}
-			if got := lightningServer.queryRoutesRequest.GetAmtMsat(); got != tt.wantAmtMsat {
+			lightningServer.mu.Lock()
+			query := lightningServer.lastQuery
+			lightningServer.mu.Unlock()
+			if got := query.GetAmtMsat(); got != tt.wantAmtMsat {
 				t.Errorf("QueryRoutes AmtMsat = %d, want %d", got, tt.wantAmtMsat)
 			}
-			if got := lightningServer.queryRoutesRequest.GetFeeLimit().GetFixed(); got != tt.wantFeeLimit {
+			if got := query.GetFeeLimit().GetFixed(); got != tt.wantFeeLimit {
 				t.Errorf("QueryRoutes fee limit = %d, want %d", got, tt.wantFeeLimit)
 			}
 		})
@@ -108,16 +90,18 @@ const mppPartialPaymentAttempts = 50
 // mppRouteSafetyLightningServer serves a fixed set of routes for QueryRoutes and
 // counts how many times it was queried.
 type mppRouteSafetyLightningServer struct {
-	routes []*lnrpc.Route
+	lastQuery *lnrpc.QueryRoutesRequest
+	routes    []*lnrpc.Route
 	lnrpc.UnimplementedLightningServer
 	mu    sync.Mutex
 	calls int
 }
 
-func (s *mppRouteSafetyLightningServer) QueryRoutes(_ context.Context, _ *lnrpc.QueryRoutesRequest) (*lnrpc.QueryRoutesResponse, error) {
+func (s *mppRouteSafetyLightningServer) QueryRoutes(_ context.Context, req *lnrpc.QueryRoutesRequest) (*lnrpc.QueryRoutesResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
+	s.lastQuery = req
 	return &lnrpc.QueryRoutesResponse{Routes: s.routes}, nil //nolint:exhaustruct
 }
 
@@ -288,21 +272,9 @@ func TestLNDMPPRouteFailureHopsBoundsIndex(t *testing.T) {
 // panicked or spun forever. It asserts no panic, bounded termination, the
 // existing no-route error, and that no invalid route is ever sent to LND.
 func TestLNDMPPRouteIndexSafetyDoesNotPanicOrSpin(t *testing.T) {
-	invoiceString, err := CreateMockInvoice(cashu.NewAmount(cashu.Sat, 100), "mpp route safety", chaincfg.MainNetParams, cashu.ExpiryTimeMinUnit(15))
-	if err != nil {
-		t.Fatalf("CreateMockInvoice: %v", err)
-	}
-	invoice, err := zpay32.Decode(invoiceString, &chaincfg.MainNetParams)
-	if err != nil {
-		t.Fatalf("zpay32.Decode: %v", err)
-	}
+	invoiceString, invoice := mppTestInvoice(t)
 
-	twoHopRoute := &lnrpc.Route{ //nolint:exhaustruct
-		Hops: []*lnrpc.Hop{
-			{PubKey: "hop0"}, //nolint:exhaustruct
-			{PubKey: "hop1"}, //nolint:exhaustruct
-		},
-	}
+	twoHopRoute := mppTwoHopRoute()
 
 	tests := []struct {
 		name            string
@@ -434,30 +406,15 @@ func mppTerminalFailureAttempt() *lnrpc.HTLCAttempt {
 // payment), an unknown status must fail closed as an ambiguous PENDING without
 // spinning or re-sending, and a non-retryable failure must report FAILED.
 func TestLNDMPPPartialResponseStatusHandling(t *testing.T) {
-	invoiceString, err := CreateMockInvoice(cashu.NewAmount(cashu.Sat, 100), "mpp response status", chaincfg.MainNetParams, cashu.ExpiryTimeMinUnit(15))
-	if err != nil {
-		t.Fatalf("CreateMockInvoice: %v", err)
-	}
-	invoice, err := zpay32.Decode(invoiceString, &chaincfg.MainNetParams)
-	if err != nil {
-		t.Fatalf("zpay32.Decode: %v", err)
-	}
+	invoiceString, invoice := mppTestInvoice(t)
 
-	twoHopRoute := &lnrpc.Route{ //nolint:exhaustruct
-		Hops: []*lnrpc.Hop{
-			{PubKey: "hop0"}, //nolint:exhaustruct
-			{PubKey: "hop1"}, //nolint:exhaustruct
-		},
-	}
+	twoHopRoute := mppTwoHopRoute()
 
 	tests := []struct {
 		name            string
 		wantErrContains string
 		responses       []*lnrpc.HTLCAttempt
 		wantState       PaymentStatus
-		wantQueryCalls  int
-		wantRouterCalls int
-		wantErr         bool
 		wantPaymentReq  bool
 	}{
 		{
@@ -465,9 +422,6 @@ func TestLNDMPPPartialResponseStatusHandling(t *testing.T) {
 			wantErrContains: "",
 			responses:       []*lnrpc.HTLCAttempt{mppInFlightAttempt()},
 			wantState:       PENDING,
-			wantQueryCalls:  1,
-			wantRouterCalls: 1,
-			wantErr:         false,
 			wantPaymentReq:  true,
 		},
 		{
@@ -475,9 +429,6 @@ func TestLNDMPPPartialResponseStatusHandling(t *testing.T) {
 			wantErrContains: "unknown HTLC attempt status",
 			responses:       []*lnrpc.HTLCAttempt{mppUnknownStatusAttempt()},
 			wantState:       PENDING,
-			wantQueryCalls:  1,
-			wantRouterCalls: 1,
-			wantErr:         true,
 			wantPaymentReq:  false,
 		},
 		{
@@ -485,9 +436,6 @@ func TestLNDMPPPartialResponseStatusHandling(t *testing.T) {
 			wantErrContains: "PaymentFailed",
 			responses:       []*lnrpc.HTLCAttempt{mppTerminalFailureAttempt()},
 			wantState:       FAILED,
-			wantQueryCalls:  1,
-			wantRouterCalls: 1,
-			wantErr:         true,
 			wantPaymentReq:  false,
 		},
 	}
@@ -500,18 +448,9 @@ func TestLNDMPPPartialResponseStatusHandling(t *testing.T) {
 
 			response, err := mppPayInvoiceWithinDeadline(t, conn, invoiceString, invoice)
 
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("PayInvoice error = nil, want error")
-				}
-				if tt.wantErrContains != "" && !strings.Contains(err.Error(), tt.wantErrContains) {
-					t.Errorf("PayInvoice error = %q, want it to contain %q", err.Error(), tt.wantErrContains)
-				}
-				// A payment we could not classify must never be reported as
-				// FAILED, otherwise the caller would free the proofs of a
-				// possibly settled payment.
-				if response.PaymentState == FAILED && tt.wantState != FAILED {
-					t.Errorf("PaymentState = %v, want an ambiguous (non-FAILED) state", response.PaymentState)
+			if tt.wantErrContains != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErrContains) {
+					t.Errorf("PayInvoice error = %v, want it to contain %q", err, tt.wantErrContains)
 				}
 			} else if err != nil {
 				t.Fatalf("PayInvoice error = %v, want nil", err)
@@ -523,11 +462,11 @@ func TestLNDMPPPartialResponseStatusHandling(t *testing.T) {
 			if tt.wantPaymentReq && response.PaymentRequest != invoiceString {
 				t.Errorf("PaymentRequest = %q, want %q", response.PaymentRequest, invoiceString)
 			}
-			if got := lightningServer.callCount(); got != tt.wantQueryCalls {
-				t.Errorf("QueryRoutes calls = %d, want %d", got, tt.wantQueryCalls)
+			if got := lightningServer.callCount(); got != 1 {
+				t.Errorf("QueryRoutes calls = %d, want 1", got)
 			}
-			if got := routerServer.callCount(); got != tt.wantRouterCalls {
-				t.Errorf("SendToRouteV2 calls = %d, want %d", got, tt.wantRouterCalls)
+			if got := routerServer.callCount(); got != 1 {
+				t.Errorf("SendToRouteV2 calls = %d, want 1", got)
 			}
 		})
 	}
@@ -540,27 +479,10 @@ func TestLNDMPPPartialResponseStatusHandling(t *testing.T) {
 // RPC is issued for a payment that cannot be built. The payment must not be
 // reported as FAILED, because nothing was ever sent.
 func TestLNDMPPAmountlessInvoiceRejectedBeforeRoute(t *testing.T) {
-	invoiceString, err := CreateMockInvoice(cashu.NewAmount(cashu.Sat, 100), "mpp amountless", chaincfg.MainNetParams, cashu.ExpiryTimeMinUnit(15))
-	if err != nil {
-		t.Fatalf("CreateMockInvoice: %v", err)
-	}
-
-	// Decode a real invoice and then clear its amount. Every other field
-	// (Destination, PaymentHash, PaymentAddr) stays populated, which is
-	// exactly the amountless shape that used to reach the MilliSat
-	// dereference below the route query.
-	amountlessInvoice, err := zpay32.Decode(invoiceString, &chaincfg.MainNetParams)
-	if err != nil {
-		t.Fatalf("zpay32.Decode: %v", err)
-	}
+	invoiceString, amountlessInvoice := mppTestInvoice(t)
 	amountlessInvoice.MilliSat = nil
 
-	twoHopRoute := &lnrpc.Route{ //nolint:exhaustruct
-		Hops: []*lnrpc.Hop{
-			{PubKey: "hop0"}, //nolint:exhaustruct
-			{PubKey: "hop1"}, //nolint:exhaustruct
-		},
-	}
+	twoHopRoute := mppTwoHopRoute()
 
 	tests := []struct {
 		invoice        *zpay32.Invoice
@@ -574,7 +496,7 @@ func TestLNDMPPAmountlessInvoiceRejectedBeforeRoute(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			lightningServer := &mppRouteSafetyLightningServer{routes: []*lnrpc.Route{twoHopRoute}} //nolint:exhaustruct
-			routerServer := &mppRouteSafetyRouterServer{}                                           //nolint:exhaustruct
+			routerServer := &mppRouteSafetyRouterServer{}                                          //nolint:exhaustruct
 			conn := startMPPRouteSafetyBackend(t, lightningServer, routerServer)
 
 			response, err := mppPayInvoiceWithinDeadline(t, conn, invoiceString, tt.invoice)

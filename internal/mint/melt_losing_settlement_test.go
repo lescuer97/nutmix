@@ -36,7 +36,7 @@ func TestLosingMeltSettlementPreservesOnlyMatchingGenerationChange(t *testing.T)
 					},
 					pay: nil,
 				}
-				m := newMeltEventMint(db, backend, &observer)
+				m := newEventMint(db, backend, &observer)
 				signing, release := make(chan struct{}), make(chan struct{})
 				var signs atomic.Int32
 				m.Signer = reviewSigner{
@@ -147,7 +147,7 @@ func TestLosingMeltSettlementPreservesOnlyMatchingGenerationChange(t *testing.T)
 					observer.RemoveWatch("loser")
 				}
 				paidEvents := 0
-				for _, event := range drainMeltEventQuotes(events) {
+				for _, event := range drainEvents(events) {
 					if event.State == cashu.PAID {
 						paidEvents++
 					}

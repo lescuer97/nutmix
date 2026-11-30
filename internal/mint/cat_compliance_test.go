@@ -70,7 +70,12 @@ func TestCATClaimsCompliance(t *testing.T) {
 		Config:     utils.Config{MINT_AUTH_OICD_CLIENT_ID: "client"}, //nolint:exhaustruct
 	}
 
-	//nolint:govet,prealloc
+	wrongKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	//nolint:govet
 	tests := []struct {
 		name    string
 		claims  jwt.MapClaims
@@ -86,18 +91,8 @@ func TestCATClaimsCompliance(t *testing.T) {
 		{name: "empty subject rejected", claims: jwt.MapClaims{"sub": "", "aud": "mintkey"}, wantErr: true},                                               //nolint:exhaustruct
 		{name: "expired token rejected", claims: jwt.MapClaims{"sub": "user", "exp": time.Now().Add(-time.Hour).Unix(), "aud": "mintkey"}, wantErr: true}, //nolint:exhaustruct
 		{name: "wrong issuer rejected", claims: jwt.MapClaims{"iss": "https://wrong.example", "sub": "user", "aud": "mintkey"}, wantErr: true},            //nolint:exhaustruct
+		{name: "bad signature rejected", claims: jwt.MapClaims{"sub": "user", "aud": "mintkey"}, key: wrongKey, wantErr: true},
 	}
-	wrongKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	//nolint:govet
-	tests = append(tests, struct {
-		name    string
-		claims  jwt.MapClaims
-		key     *rsa.PrivateKey
-		wantErr bool
-	}{name: "bad signature rejected", claims: jwt.MapClaims{"sub": "user", "aud": "mintkey"}, key: wrongKey, wantErr: true}) //nolint:exhaustruct
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

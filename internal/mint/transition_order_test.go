@@ -32,6 +32,16 @@ func (db *committedBarrierDB) Commit(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+func issueEmptyMintQuote(ctx context.Context, m *Mint, quoteID string) error {
+	request := cashu.PostMintBolt11Request{Quote: quoteID, Signature: nil, Outputs: nil}
+	reserved, err := m.reserveMintQuoteForIssuance(ctx, request)
+	if err != nil {
+		return err
+	}
+	_, err = m.signMintOutputsAndMarkIssued(ctx, request, reserved)
+	return err
+}
+
 func TestTransitionPaidPublicationPrecedesIssuance(t *testing.T) {
 	for _, internal := range []bool{false, true} {
 		t.Run(map[bool]string{false: "lightning", true: "internal"}[internal], func(t *testing.T) {
@@ -41,7 +51,7 @@ func TestTransitionPaidPublicationPrecedesIssuance(t *testing.T) {
 			observer := newObserverForTest()
 			events := make(chan cashu.MintRequestDB, 8)
 			observer.AddMintWatch(quote.Quote, MintQuoteChannel{Channel: events, SubId: "test"})
-			m := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+			m := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 			m.Signer = &swapEventSigner{} //nolint:exhaustruct // Output-free signing needs no keysets.
 			first := make(chan error, 1)
 			proof := newMeltEventProof(t)
@@ -66,12 +76,7 @@ func TestTransitionPaidPublicationPrecedesIssuance(t *testing.T) {
 			issued := make(chan error, 1)
 			go func() {
 				close(started)
-				request := cashu.PostMintBolt11Request{Quote: quote.Quote, Signature: nil, Outputs: nil}
-				reserved, err := m.reserveMintQuoteForIssuance(context.Background(), request)
-				if err == nil {
-					_, err = m.signMintOutputsAndMarkIssued(context.Background(), request, reserved)
-				}
-				issued <- err
+				issued <- issueEmptyMintQuote(context.Background(), m, quote.Quote)
 			}()
 			<-started
 			close(db.release)
@@ -82,7 +87,7 @@ func TestTransitionPaidPublicationPrecedesIssuance(t *testing.T) {
 				t.Fatal(err)
 			}
 			states := make([]cashu.ACTION_STATE, 0, len(events))
-			for _, event := range drainMintPaidEventQuotes(events) {
+			for _, event := range drainEvents(events) {
 				states = append(states, event.State)
 			}
 			if !reflect.DeepEqual(states, []cashu.ACTION_STATE{cashu.PAID, cashu.ISSUED}) {
@@ -115,7 +120,7 @@ func TestTransitionStaleMeltRefreshDoesNotOverwriteCompletion(t *testing.T) {
 	observer := newObserverForTest()
 	events := make(chan cashu.MeltRequestDB, 8)
 	observer.AddMeltWatch(db.quote.Quote, MeltQuoteChannel{Channel: events, SubId: "test"})
-	m := newMeltEventMint(db, backend, &observer)
+	m := newEventMint(db, backend, &observer)
 	result := make(chan cashu.MeltRequestDB, 1)
 	refreshErr := make(chan error, 1)
 	go func() {
@@ -171,7 +176,7 @@ func TestTransitionStalePaymentResultDoesNotOverwriteCompletion(t *testing.T) {
 	observer := newObserverForTest()
 	events := make(chan cashu.MeltRequestDB, 8)
 	observer.AddMeltWatch(db.quote.Quote, MeltQuoteChannel{Channel: events, SubId: "test"})
-	m := newMeltEventMint(db, backend, &observer)
+	m := newEventMint(db, backend, &observer)
 	quote := db.quote
 	request := cashu.PostMeltBolt11Request{Quote: quote.Quote, Inputs: proofs, Outputs: nil}
 	result := make(chan cashu.MeltRequestDB, 1)
@@ -211,7 +216,7 @@ func TestTransitionIssuedPublicationNilObserverAndFailedCommit(t *testing.T) {
 			observer := newObserverForTest()
 			events := make(chan cashu.MintRequestDB, 1)
 			observer.AddMintWatch(quote.Quote, MintQuoteChannel{Channel: events, SubId: "test"})
-			m := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+			m := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 			m.Signer = &swapEventSigner{} //nolint:exhaustruct // Output-free signing needs no keysets.
 			if fail {
 				db.commitErrAt = 1

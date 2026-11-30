@@ -74,7 +74,7 @@ func TestSubscriptionSnapshotOrdersConcurrentWriter(t *testing.T) {
 				proofs.SetPendingAndQuoteRef(db.quote.Quote)
 				db.proofs[proof.Y.ToHex()] = proofs[0]
 				observer := newObserverForTest()
-				m := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+				m := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 				m.Signer = &swapEventSigner{} //nolint:exhaustruct // Output-free signing needs no keysets.
 				filters := []string{quote.Quote, "second-mint"}
 				switch kind {
@@ -90,13 +90,7 @@ func TestSubscriptionSnapshotOrdersConcurrentWriter(t *testing.T) {
 					case cashu.ProofStateWs:
 						return m.removePendingSwapProofs(context.Background(), proofs)
 					case cashu.Bolt11MintQuote:
-						request := cashu.PostMintBolt11Request{Quote: quote.Quote, Signature: nil, Outputs: nil}
-						reserved, err := m.reserveMintQuoteForIssuance(context.Background(), request)
-						if err != nil {
-							return err
-						}
-						_, err = m.signMintOutputsAndMarkIssued(context.Background(), request, reserved)
-						return err
+						return issueEmptyMintQuote(context.Background(), m, quote.Quote)
 					default:
 						paid := db.quote
 						paid.PaymentPreimage = "completed"
@@ -208,7 +202,7 @@ func TestSubscriptionSnapshotOrdersConcurrentWriter(t *testing.T) {
 func TestSubscriptionSnapshotFailureInstallsNoWatchers(t *testing.T) {
 	db := &snapshotBarrierDB{mintPaidEventDB: newMintPaidEventDB(newMintPaidEventMintQuote("failed", cashu.PAID)), kind: cashu.Bolt11MintQuote, atRead: 3, fail: true, reads: 0, read: nil, release: nil}
 	observer := newObserverForTest()
-	m := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+	m := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 	if _, err := m.SnapshotAndWatch(context.Background(), cashu.Bolt11MintQuote, []string{"first", "second"}, "failed"); err == nil {
 		t.Fatal("snapshot succeeded despite read failure")
 	}
@@ -235,7 +229,7 @@ func TestSubscriptionSnapshotRefreshDoesNotReplayPublication(t *testing.T) {
 			meltEvents := make(chan cashu.MeltRequestDB, 2)
 			observer.AddMintWatch(db.mintQuote.Quote, MintQuoteChannel{Channel: mintEvents, SubId: "existing"})
 			observer.AddMeltWatch(db.quote.Quote, MeltQuoteChannel{Channel: meltEvents, SubId: "existing"})
-			m := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+			m := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 			filter := db.mintQuote.Quote
 			if kind == cashu.Bolt11MeltQuote {
 				filter = db.quote.Quote
@@ -267,7 +261,7 @@ func TestSubscriptionFullQueueDoesNotBlockTransitionOrCleanup(t *testing.T) {
 	proof.State = cashu.PROOF_PENDING
 	db.proofs[proof.Y.ToHex()] = proof
 	observer := newObserverForTest()
-	m := newMintPaidEventMint(db, newMeltEventSuccessBackend(), &observer)
+	m := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 	snapshot, err := m.SnapshotAndWatch(context.Background(), cashu.ProofStateWs, []string{proof.Y.ToHex()}, "full")
 	if err != nil {
 		t.Fatal(err)

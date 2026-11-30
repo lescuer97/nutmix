@@ -34,11 +34,10 @@ type meltEventDB struct { //nolint:govet // Test double field order is not perfo
 	commitErrAt int
 	rollbackErr error
 
-	quote        cashu.MeltRequestDB
-	proofs       map[string]cashu.Proof
-	deleted      map[string]bool
-	mintRequests []cashu.MintRequestDB
-	change       map[string][]cashu.BlindedMessage
+	quote   cashu.MeltRequestDB
+	proofs  map[string]cashu.Proof
+	deleted map[string]bool
+	change  map[string][]cashu.BlindedMessage
 
 	staged []func()
 }
@@ -88,9 +87,6 @@ func (db *meltEventDB) GetMeltRequestById(pgx.Tx, string) (cashu.MeltRequestDB, 
 }
 
 func (db *meltEventDB) GetMintRequestByRequest(pgx.Tx, string) (cashu.MintRequestDB, error) {
-	for _, request := range db.mintRequests {
-		return request, nil
-	}
 	return cashu.MintRequestDB{}, pgx.ErrNoRows //nolint:exhaustruct // No matching request.
 }
 
@@ -272,9 +268,9 @@ func newMeltEventQuote(quoteId string, state cashu.ACTION_STATE) cashu.MeltReque
 	}
 }
 
-func newMeltEventMint(db *meltEventDB, backend lightning.LightningBackend, observer *Observer) *Mint {
+func newEventMint(db database.MintDB, backend lightning.LightningBackend, observer *Observer) *Mint {
 	keyset := cashu.BasicKeysetResponse{Id: meltEventKeysetId, Unit: cashu.Sat.String(), InputFeePpk: 0} //nolint:exhaustruct // Only the fields used for validation are set.
-	sig := &meltEventSigner{ //nolint:exhaustruct // Only the keysets are needed.
+	sig := &meltEventSigner{                                                                             //nolint:exhaustruct // Only the keysets are needed.
 		keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{keyset}},
 	}
 	return &Mint{ //nolint:exhaustruct // Only the collaborating pieces are used.
@@ -303,18 +299,6 @@ func drainMeltEventProofStates(ch chan cashu.Proof) []cashu.ProofState {
 	}
 }
 
-func drainMeltEventQuotes(ch chan cashu.MeltRequestDB) []cashu.MeltRequestDB {
-	var quotes []cashu.MeltRequestDB
-	for {
-		select {
-		case event := <-ch:
-			quotes = append(quotes, event)
-		default:
-			return quotes
-		}
-	}
-}
-
 func drainMeltEventQuoteStates(ch chan cashu.MeltRequestDB) []cashu.ACTION_STATE {
 	var states []cashu.ACTION_STATE
 	for {
@@ -327,23 +311,37 @@ func drainMeltEventQuoteStates(ch chan cashu.MeltRequestDB) []cashu.ACTION_STATE
 	}
 }
 
+type watchedMelt struct {
+	db       *meltEventDB
+	observer *Observer
+	proofCh  chan cashu.Proof
+	meltCh   chan cashu.MeltRequestDB
+	proofY   string
+	request  cashu.PostMeltBolt11Request
+}
+
+func newWatchedMelt(t *testing.T, quoteID string) watchedMelt {
+	t.Helper()
+	db := newMeltEventDB()
+	db.quote = newMeltEventQuote(quoteID, cashu.UNPAID)
+	proof := newMeltEventProof(t)
+	observer := newObserverForTest()
+	f := watchedMelt{
+		db: db, observer: &observer, proofY: proof.Y.ToHex(),
+		proofCh: make(chan cashu.Proof, 4), meltCh: make(chan cashu.MeltRequestDB, 4),
+		request: cashu.PostMeltBolt11Request{Quote: quoteID, Inputs: cashu.Proofs{proof}, Outputs: nil},
+	}
+	observer.AddProofWatch(f.proofY, ProofWatchChannel{Channel: f.proofCh, SubId: ""})
+	observer.AddMeltWatch(quoteID, MeltQuoteChannel{Channel: f.meltCh, SubId: ""})
+	return f
+}
+
 // TestMeltEventsEmitsPendingBeforePaymentThenSpent verifies the happy path: the
 // PENDING proof and melt events are delivered after the reservation commit and
 // before the backend is asked to pay, and SPENT/PAID are delivered once the
 // finalization commit succeeds.
 func TestMeltEventsEmitsPendingBeforePaymentThenSpent(t *testing.T) {
-	db := newMeltEventDB()
-	quote := newMeltEventQuote("melt-events-success", cashu.UNPAID)
-	db.quote = quote
-
-	proof := newMeltEventProof(t)
-	proofY := proof.Y.ToHex()
-
-	observer := newObserverForTest()
-	proofCh := make(chan cashu.Proof, 4)
-	meltCh := make(chan cashu.MeltRequestDB, 4)
-	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})    //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMeltWatch(quote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
+	f := newWatchedMelt(t, "melt-events-success")
 
 	var proofAtPayment *cashu.Proof
 	var meltAtPayment *cashu.MeltRequestDB
@@ -354,26 +352,25 @@ func TestMeltEventsEmitsPendingBeforePaymentThenSpent(t *testing.T) {
 	backend := newMeltEventSuccessBackend()
 	backend.onPayInvoice = func() {
 		select {
-		case event := <-proofCh:
+		case event := <-f.proofCh:
 			proofAtPayment = &event
 		default:
 			t.Errorf("no pending proof event before the backend payment")
 		}
 		select {
-		case event := <-meltCh:
+		case event := <-f.meltCh:
 			meltAtPayment = &event
 		default:
 			t.Errorf("no pending melt event before the backend payment")
 		}
-		proofStateAtPayment = db.proofs[proofY].State
-		quoteStateAtPayment = db.quote.State
-		deletedAtPayment = db.deleted[proofY]
+		proofStateAtPayment = f.db.proofs[f.proofY].State
+		quoteStateAtPayment = f.db.quote.State
+		deletedAtPayment = f.db.deleted[f.proofY]
 	}
 
-	mint := newMeltEventMint(db, backend, &observer)
-	request := cashu.PostMeltBolt11Request{Quote: quote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
+	mint := newEventMint(f.db, backend, f.observer)
 
-	if _, _, err := mint.bolt11Melt(context.Background(), request); err != nil {
+	if _, _, err := mint.bolt11Melt(context.Background(), f.request); err != nil {
 		t.Fatalf("bolt11Melt() error = %v", err)
 	}
 
@@ -393,17 +390,17 @@ func TestMeltEventsEmitsPendingBeforePaymentThenSpent(t *testing.T) {
 		t.Fatal("proof was deleted before the backend payment")
 	}
 
-	if states := drainMeltEventProofStates(proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_SPENT}) {
+	if states := drainMeltEventProofStates(f.proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_SPENT}) {
 		t.Fatalf("proof event states after finalization = %v, want [SPENT]", states)
 	}
-	if states := drainMeltEventQuoteStates(meltCh); !reflect.DeepEqual(states, []cashu.ACTION_STATE{cashu.PAID}) {
+	if states := drainMeltEventQuoteStates(f.meltCh); !reflect.DeepEqual(states, []cashu.ACTION_STATE{cashu.PAID}) {
 		t.Fatalf("melt event states after finalization = %v, want [PAID]", states)
 	}
-	if db.proofs[proofY].State != cashu.PROOF_SPENT {
-		t.Fatalf("committed proof state = %q, want SPENT", db.proofs[proofY].State)
+	if f.db.proofs[f.proofY].State != cashu.PROOF_SPENT {
+		t.Fatalf("committed proof state = %q, want SPENT", f.db.proofs[f.proofY].State)
 	}
-	if db.quote.State != cashu.PAID {
-		t.Fatalf("committed quote state = %q, want PAID", db.quote.State)
+	if f.db.quote.State != cashu.PAID {
+		t.Fatalf("committed quote state = %q, want PAID", f.db.quote.State)
 	}
 }
 
@@ -411,18 +408,7 @@ func TestMeltEventsEmitsPendingBeforePaymentThenSpent(t *testing.T) {
 // confirmed payment failure releases the reserved proofs: UNSPENT and UNPAID
 // are delivered after the cleanup commit and no SPENT/PAID event is emitted.
 func TestMeltEventsReleasesProofsWhenPaymentConfirmedFailed(t *testing.T) {
-	db := newMeltEventDB()
-	quote := newMeltEventQuote("melt-events-failed", cashu.UNPAID)
-	db.quote = quote
-
-	proof := newMeltEventProof(t)
-	proofY := proof.Y.ToHex()
-
-	observer := newObserverForTest()
-	proofCh := make(chan cashu.Proof, 4)
-	meltCh := make(chan cashu.MeltRequestDB, 4)
-	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})    //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMeltWatch(quote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
+	f := newWatchedMelt(t, "melt-events-failed")
 
 	backend := meltEventBackend{ //nolint:exhaustruct // Only the fake wallet errors matter.
 		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct // Only the fields exercised by the failure path are set.
@@ -431,58 +417,45 @@ func TestMeltEventsReleasesProofsWhenPaymentConfirmedFailed(t *testing.T) {
 			UnpurposeErrors: []lightning.FakeWalletError{lightning.FailPaymentFailed, lightning.FailQueryFailed},
 		},
 	}
-	mint := newMeltEventMint(db, backend, &observer)
-	request := cashu.PostMeltBolt11Request{Quote: quote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
+	mint := newEventMint(f.db, backend, f.observer)
 
-	if _, _, err := mint.bolt11Melt(context.Background(), request); err != nil {
+	if _, _, err := mint.bolt11Melt(context.Background(), f.request); err != nil {
 		t.Fatalf("bolt11Melt() error = %v", err)
 	}
 
-	if states := drainMeltEventProofStates(proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_PENDING, cashu.PROOF_UNSPENT}) {
+	if states := drainMeltEventProofStates(f.proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_PENDING, cashu.PROOF_UNSPENT}) {
 		t.Fatalf("proof event states = %v, want [PENDING UNSPENT]", states)
 	}
-	if states := drainMeltEventQuoteStates(meltCh); !reflect.DeepEqual(states, []cashu.ACTION_STATE{cashu.PENDING, cashu.UNPAID}) {
+	if states := drainMeltEventQuoteStates(f.meltCh); !reflect.DeepEqual(states, []cashu.ACTION_STATE{cashu.PENDING, cashu.UNPAID}) {
 		t.Fatalf("melt event states = %v, want [PENDING UNPAID]", states)
 	}
-	if _, exists := db.proofs[proofY]; exists {
+	if _, exists := f.db.proofs[f.proofY]; exists {
 		t.Fatal("proof still committed after confirmed failure")
 	}
-	if !db.deleted[proofY] {
+	if !f.db.deleted[f.proofY] {
 		t.Fatal("proof was not deleted after confirmed failure")
 	}
-	if db.quote.State != cashu.UNPAID {
-		t.Fatalf("committed quote state = %q, want UNPAID", db.quote.State)
+	if f.db.quote.State != cashu.UNPAID {
+		t.Fatalf("committed quote state = %q, want UNPAID", f.db.quote.State)
 	}
 }
 
 // TestMeltEventsNoEventWhenReservationCommitFails verifies that no proof or melt
 // event is advertised when the reservation transaction cannot be committed.
 func TestMeltEventsNoEventWhenReservationCommitFails(t *testing.T) {
-	db := newMeltEventDB()
-	db.commitErrAt = 2
-	quote := newMeltEventQuote("melt-events-reserve-commit-fail", cashu.UNPAID)
-	db.quote = quote
+	f := newWatchedMelt(t, "melt-events-reserve-commit-fail")
+	f.db.commitErrAt = 2
 
-	proof := newMeltEventProof(t)
-	proofY := proof.Y.ToHex()
+	mint := newEventMint(f.db, newMeltEventSuccessBackend(), f.observer)
 
-	observer := newObserverForTest()
-	proofCh := make(chan cashu.Proof, 4)
-	meltCh := make(chan cashu.MeltRequestDB, 4)
-	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})    //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMeltWatch(quote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
-
-	mint := newMeltEventMint(db, newMeltEventSuccessBackend(), &observer)
-	request := cashu.PostMeltBolt11Request{Quote: quote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
-
-	if _, _, err := mint.bolt11Melt(context.Background(), request); err == nil {
+	if _, _, err := mint.bolt11Melt(context.Background(), f.request); err == nil {
 		t.Fatal("bolt11Melt() error = nil, want reservation commit error")
 	}
 
-	if events := drainMeltEventProofStates(proofCh); len(events) != 0 {
+	if events := drainMeltEventProofStates(f.proofCh); len(events) != 0 {
 		t.Fatalf("proof events = %v, want none", events)
 	}
-	if events := drainMeltEventQuoteStates(meltCh); len(events) != 0 {
+	if events := drainMeltEventQuoteStates(f.meltCh); len(events) != 0 {
 		t.Fatalf("melt events = %v, want none", events)
 	}
 }
@@ -491,19 +464,8 @@ func TestMeltEventsNoEventWhenReservationCommitFails(t *testing.T) {
 // commit never advertises UNSPENT: the proofs may still be reserved in the
 // database.
 func TestMeltEventsNoUnspentWhenCleanupCommitFails(t *testing.T) {
-	db := newMeltEventDB()
-	db.commitErrAt = 4
-	quote := newMeltEventQuote("melt-events-cleanup-commit-fail", cashu.UNPAID)
-	db.quote = quote
-
-	proof := newMeltEventProof(t)
-	proofY := proof.Y.ToHex()
-
-	observer := newObserverForTest()
-	proofCh := make(chan cashu.Proof, 4)
-	meltCh := make(chan cashu.MeltRequestDB, 4)
-	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})    //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMeltWatch(quote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
+	f := newWatchedMelt(t, "melt-events-cleanup-commit-fail")
+	f.db.commitErrAt = 4
 
 	backend := meltEventBackend{ //nolint:exhaustruct // Only the fake wallet errors matter.
 		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct // Only the fields exercised by the failure path are set.
@@ -512,62 +474,49 @@ func TestMeltEventsNoUnspentWhenCleanupCommitFails(t *testing.T) {
 			UnpurposeErrors: []lightning.FakeWalletError{lightning.FailPaymentFailed, lightning.FailQueryFailed},
 		},
 	}
-	mint := newMeltEventMint(db, backend, &observer)
-	request := cashu.PostMeltBolt11Request{Quote: quote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
+	mint := newEventMint(f.db, backend, f.observer)
 
-	if _, _, err := mint.bolt11Melt(context.Background(), request); err == nil {
+	if _, _, err := mint.bolt11Melt(context.Background(), f.request); err == nil {
 		t.Fatal("bolt11Melt() error = nil, want cleanup commit error")
 	}
 
-	if states := drainMeltEventProofStates(proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_PENDING}) {
+	if states := drainMeltEventProofStates(f.proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_PENDING}) {
 		t.Fatalf("proof event states = %v, want [PENDING]", states)
 	}
-	if states := drainMeltEventQuoteStates(meltCh); !reflect.DeepEqual(states, []cashu.ACTION_STATE{cashu.PENDING}) {
+	if states := drainMeltEventQuoteStates(f.meltCh); !reflect.DeepEqual(states, []cashu.ACTION_STATE{cashu.PENDING}) {
 		t.Fatalf("melt event states = %v, want [PENDING]", states)
 	}
-	if _, exists := db.proofs[proofY]; !exists {
+	if _, exists := f.db.proofs[f.proofY]; !exists {
 		t.Fatal("proof unexpectedly removed although cleanup commit failed")
 	}
-	if db.quote.State != cashu.PENDING {
-		t.Fatalf("committed quote state = %q, want untouched PENDING", db.quote.State)
+	if f.db.quote.State != cashu.PENDING {
+		t.Fatalf("committed quote state = %q, want untouched PENDING", f.db.quote.State)
 	}
 }
 
 // TestMeltEventsNoTerminalEventWhenFinalizeCommitFails verifies that a failed
 // finalization commit emits no SPENT/PAID terminal event.
 func TestMeltEventsNoTerminalEventWhenFinalizeCommitFails(t *testing.T) {
-	db := newMeltEventDB()
-	db.commitErrAt = 3
-	quote := newMeltEventQuote("melt-events-finalize-commit-fail", cashu.UNPAID)
-	db.quote = quote
+	f := newWatchedMelt(t, "melt-events-finalize-commit-fail")
+	f.db.commitErrAt = 3
 
-	proof := newMeltEventProof(t)
-	proofY := proof.Y.ToHex()
+	mint := newEventMint(f.db, newMeltEventSuccessBackend(), f.observer)
 
-	observer := newObserverForTest()
-	proofCh := make(chan cashu.Proof, 4)
-	meltCh := make(chan cashu.MeltRequestDB, 4)
-	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})    //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMeltWatch(quote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
-
-	mint := newMeltEventMint(db, newMeltEventSuccessBackend(), &observer)
-	request := cashu.PostMeltBolt11Request{Quote: quote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
-
-	if _, _, err := mint.bolt11Melt(context.Background(), request); err == nil {
+	if _, _, err := mint.bolt11Melt(context.Background(), f.request); err == nil {
 		t.Fatal("bolt11Melt() error = nil, want finalize commit error")
 	}
 
-	if states := drainMeltEventProofStates(proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_PENDING}) {
+	if states := drainMeltEventProofStates(f.proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_PENDING}) {
 		t.Fatalf("proof event states = %v, want [PENDING]", states)
 	}
-	if states := drainMeltEventQuoteStates(meltCh); !reflect.DeepEqual(states, []cashu.ACTION_STATE{cashu.PENDING}) {
+	if states := drainMeltEventQuoteStates(f.meltCh); !reflect.DeepEqual(states, []cashu.ACTION_STATE{cashu.PENDING}) {
 		t.Fatalf("melt event states = %v, want [PENDING]", states)
 	}
-	if db.proofs[proofY].State != cashu.PROOF_PENDING {
-		t.Fatalf("committed proof state = %q, want PENDING", db.proofs[proofY].State)
+	if f.db.proofs[f.proofY].State != cashu.PROOF_PENDING {
+		t.Fatalf("committed proof state = %q, want PENDING", f.db.proofs[f.proofY].State)
 	}
-	if db.quote.State != cashu.PENDING {
-		t.Fatalf("committed quote state = %q, want PENDING", db.quote.State)
+	if f.db.quote.State != cashu.PENDING {
+		t.Fatalf("committed quote state = %q, want PENDING", f.db.quote.State)
 	}
 }
 
@@ -581,7 +530,7 @@ func TestMeltEventsNilObserverIsSafe(t *testing.T) {
 	proof := newMeltEventProof(t)
 	proofY := proof.Y.ToHex()
 
-	mint := newMeltEventMint(db, newMeltEventSuccessBackend(), nil)
+	mint := newEventMint(db, newMeltEventSuccessBackend(), nil)
 	request := cashu.PostMeltBolt11Request{Quote: quote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
 
 	if _, _, err := mint.bolt11Melt(context.Background(), request); err != nil {
@@ -614,7 +563,7 @@ func TestRefreshMeltEventsEmitsSpentAndPaidOnSettlement(t *testing.T) {
 	observer.AddProofWatch(proof.Y.ToHex(), ProofWatchChannel{Channel: proofCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
 	observer.AddMeltWatch(quote.Quote, MeltQuoteChannel{Channel: meltCh})        //nolint:exhaustruct // Subscription ID is irrelevant.
 
-	mint := newMeltEventMint(db, newMeltEventSuccessBackend(), &observer)
+	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 
 	refreshed, err := mint.RefreshMeltQuoteState(context.Background(), quote.Quote)
 	if err != nil {
@@ -627,7 +576,7 @@ func TestRefreshMeltEventsEmitsSpentAndPaidOnSettlement(t *testing.T) {
 	if states := drainMeltEventProofStates(proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_SPENT}) {
 		t.Fatalf("proof event states = %v, want [SPENT]", states)
 	}
-	quotes := drainMeltEventQuotes(meltCh)
+	quotes := drainEvents(meltCh)
 	if len(quotes) != 1 || quotes[0].State != cashu.PAID || !quotes[0].Melted {
 		t.Fatalf("melt events = %+v, want a single PAID melted event", quotes)
 	}
@@ -656,7 +605,7 @@ func TestRefreshMeltEventsEmitsUnspentAndUnpaidOnFailure(t *testing.T) {
 	observer := newObserverForTest()
 	proofCh := make(chan cashu.Proof, 4)
 	meltCh := make(chan cashu.MeltRequestDB, 4)
-	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})    //nolint:exhaustruct // Subscription ID is irrelevant.
+	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})   //nolint:exhaustruct // Subscription ID is irrelevant.
 	observer.AddMeltWatch(quote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
 
 	backend := meltEventBackend{ //nolint:exhaustruct // Only the fake wallet errors matter.
@@ -666,7 +615,7 @@ func TestRefreshMeltEventsEmitsUnspentAndUnpaidOnFailure(t *testing.T) {
 			UnpurposeErrors: []lightning.FakeWalletError{lightning.FailQueryFailed},
 		},
 	}
-	mint := newMeltEventMint(db, backend, &observer)
+	mint := newEventMint(db, backend, &observer)
 
 	refreshed, err := mint.RefreshMeltQuoteState(context.Background(), quote.Quote)
 	if err != nil {
@@ -679,7 +628,7 @@ func TestRefreshMeltEventsEmitsUnspentAndUnpaidOnFailure(t *testing.T) {
 	if states := drainMeltEventProofStates(proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_UNSPENT}) {
 		t.Fatalf("proof event states = %v, want [UNSPENT]", states)
 	}
-	quotes := drainMeltEventQuotes(meltCh)
+	quotes := drainEvents(meltCh)
 	if len(quotes) != 1 || quotes[0].State != cashu.UNPAID {
 		t.Fatalf("melt events = %+v, want a single UNPAID event", quotes)
 	}

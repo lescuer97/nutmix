@@ -29,18 +29,7 @@ func TestValidateBolt11MeltInputsRejectsAggregateOverflow(t *testing.T) {
 	}
 }
 
-func TestValidateBolt11MeltInputsRejectsExpiredQuoteBeforeInputs(t *testing.T) {
-	mint := Mint{}                                              //nolint:exhaustruct // expiry is rejected before dependencies are used
-	request := cashu.PostMeltBolt11Request{}                    //nolint:exhaustruct // empty inputs prove expiry is checked first
-	quote := cashu.MeltRequestDB{Expiry: time.Now().Unix() - 1} //nolint:exhaustruct // only expiry matters
-
-	_, err := mint.validateBolt11MeltInputs(request, quote)
-	if !errors.Is(err, cashu.ErrQuoteExpired) {
-		t.Fatalf("validateBolt11MeltInputs() error = %v, want ErrQuoteExpired", err)
-	}
-}
-
-func TestValidateBolt11MeltInputsPreservesExpiredQuoteStateErrors(t *testing.T) {
+func TestValidateBolt11MeltInputsExpiredQuoteErrors(t *testing.T) {
 	mint := Mint{}                           //nolint:exhaustruct // quote state errors are returned before dependencies are used
 	request := cashu.PostMeltBolt11Request{} //nolint:exhaustruct // empty inputs confirm state errors take precedence
 	expiredAt := time.Now().Unix() - 1
@@ -50,6 +39,11 @@ func TestValidateBolt11MeltInputsPreservesExpiredQuoteStateErrors(t *testing.T) 
 		want  error
 		quote cashu.MeltRequestDB
 	}{
+		{
+			name:  "expired before inputs",
+			quote: cashu.MeltRequestDB{Expiry: expiredAt}, //nolint:exhaustruct
+			want:  cashu.ErrQuoteExpired,
+		},
 		{
 			name:  "pending",
 			quote: cashu.MeltRequestDB{Expiry: expiredAt, State: cashu.PENDING}, //nolint:exhaustruct
