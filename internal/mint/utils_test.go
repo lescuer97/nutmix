@@ -2,7 +2,6 @@ package mint
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"testing"
 
@@ -319,44 +318,11 @@ func TestVerifyOutputsFailsForUnknownKeyset(t *testing.T) {
 }
 
 func TestVerifyOutputsFailRepeatedOutput(t *testing.T) {
-	mint := SetupMintWithLightningMockPostgres(t)
-
-	err := mint.Signer.RotateKeyset(cashu.EUR, 0, 240)
-	if err != nil {
-		t.Fatalf("mint.Signer.RotateKeyset(cashu.EUR, 0): %+v ", err)
-	}
-
-	b_bytes1, err := hex.DecodeString("02a9acc1e48c25eeeb9289b5031cc57da9fe72f3fe2861d264bdc074209b107ba2")
-	if err != nil {
-		t.Fatalf("Error decoding b_bytes1: %+v", err)
-	}
-	B_1, err := secp256k1.ParsePubKey(b_bytes1)
-	if err != nil {
-		t.Fatalf("Error parsing B_1: %+v", err)
-	}
-	b_bytes2, err := hex.DecodeString("02a9acc1e48c25eeeb9289b5031cc57da9fe72f3fe2861d264bdc074209b107bb2")
-	if err != nil {
-		t.Fatalf("Error decoding b_bytes2: %+v", err)
-	}
-	B_2, err := secp256k1.ParsePubKey(b_bytes2)
-	if err != nil {
-		t.Fatalf("Error parsing B_2: %+v", err)
-	}
-	outputs := []cashu.BlindedMessage{
-		{B_: cashu.WrappedPublicKey{PublicKey: B_1}, Id: "0143cd3bb4a53bc6aeca481bb5ee707ea702939c83d9a86541be106c0e3dfcfe52", Witness: "", Amount: 0},
-		{B_: cashu.WrappedPublicKey{PublicKey: B_2}, Id: "0143cd3bb4a53bc6aeca481bb5ee707ea702939c83d9a86541be106c0e3dfcfe52", Witness: "", Amount: 0},
-		{B_: cashu.WrappedPublicKey{PublicKey: B_2}, Id: "0143cd3bb4a53bc6aeca481bb5ee707ea702939c83d9a86541be106c0e3dfcfe52", Witness: "", Amount: 0},
-	}
-
-	tx, err := mint.MintDB.GetTx(t.Context())
-	if err != nil {
-		t.Fatalf("could not get tx: %+v", err)
-	}
-	err = mint.ValidateOutputsNotSpent(context.Background(), tx, outputs)
-	if err == nil {
-		t.Errorf("should have failed because of there are repeated outputs: %+v ", err)
-	}
+	point := secp256k1.PrivKeyFromBytes([]byte{1}).PubKey()
+	output := cashu.BlindedMessage{B_: cashu.WrappedPublicKey{PublicKey: point}, Id: "", Witness: "", Amount: 0}
+	var mint Mint
+	err := mint.ValidateOutputsNotSpent(t.Context(), nil, cashu.BlindedMessages{output, output})
 	if !errors.Is(err, cashu.ErrRepeatedOutput) {
-		t.Errorf("Error there should be a repeated output. %v", err)
+		t.Fatalf("expected ErrRepeatedOutput, got %v", err)
 	}
 }

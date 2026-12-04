@@ -50,6 +50,13 @@ var (
 	ctxKeyMintLnbitsKey      = ctxKey(utils.MINT_LNBITS_KEY)
 )
 
+func postgresWaitStrategy() testcontainers.CustomizeRequestOption {
+	// Postgres logs readiness during initialization and again after its final restart.
+	return testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").
+		WithOccurrence(2).
+		WithStartupTimeout(60 * time.Second))
+}
+
 func TestMintBolt11FakeWallet(t *testing.T) {
 	const posgrespassword = "password"
 	const postgresuser = "user"
@@ -59,10 +66,7 @@ func TestMintBolt11FakeWallet(t *testing.T) {
 		postgres.WithDatabase("postgres"),
 		postgres.WithUsername(postgresuser),
 		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).                   // Postgres prints this twice (init + start)
-				WithStartupTimeout(60*time.Second)), // FIX 2: Increase to 60s
+		postgresWaitStrategy(),
 	)
 	// Better setup: Use t.Cleanup to ensure container is killed even if test panics
 	if postgresContainer != nil {
@@ -864,10 +868,7 @@ func TestMintBolt11LndLigthning(t *testing.T) {
 		postgres.WithDatabase("postgres"),
 		postgres.WithUsername(postgresuser),
 		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).                   // Postgres prints this twice (init + start)
-				WithStartupTimeout(60*time.Second)), // FIX 2: Increase to 60s
+		postgresWaitStrategy(),
 	)
 	// Better setup: Use t.Cleanup to ensure container is killed even if test panics
 	if postgresContainer != nil {
@@ -952,10 +953,7 @@ func TestMintBolt11LNBITSLigthning(t *testing.T) {
 		postgres.WithDatabase("postgres"),
 		postgres.WithUsername(postgresuser),
 		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
+		postgresWaitStrategy(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1702,10 +1700,7 @@ func TestWrongUnitOnMeltAndMint(t *testing.T) {
 		postgres.WithDatabase("postgres"),
 		postgres.WithUsername(postgresuser),
 		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
+		postgresWaitStrategy(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1796,10 +1791,7 @@ func TestConfigMeltMintLimit(t *testing.T) {
 		postgres.WithDatabase("postgres"),
 		postgres.WithUsername(postgresuser),
 		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
+		postgresWaitStrategy(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -1895,10 +1887,7 @@ func TestFeeReturnAmount(t *testing.T) {
 		postgres.WithDatabase("postgres"),
 		postgres.WithUsername(postgresuser),
 		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
+		postgresWaitStrategy(),
 	)
 	if err != nil {
 		t.Fatal(err)

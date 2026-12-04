@@ -17,9 +17,7 @@ import (
 	"github.com/lescuer97/nutmix/internal/utils"
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/nbd-wtf/go-nostr/nip19"
-	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 	"golang.org/x/net/html"
 )
 
@@ -66,10 +64,7 @@ func TestSetupMintAdminLoginSuccess(t *testing.T) {
 		postgres.WithDatabase("postgres"),
 		postgres.WithUsername(postgresuser),
 		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
+		postgresWaitStrategy(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -154,10 +149,7 @@ func TestSetupMintAdminLoginFailure(t *testing.T) {
 		postgres.WithDatabase("postgres"),
 		postgres.WithUsername(postgresuser),
 		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
+		postgresWaitStrategy(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -255,10 +247,7 @@ func TestRotateKeyUpCall(t *testing.T) {
 		postgres.WithDatabase("postgres"),
 		postgres.WithUsername(postgresuser),
 		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
+		postgresWaitStrategy(),
 	)
 	if err != nil {
 		t.Fatal(err)

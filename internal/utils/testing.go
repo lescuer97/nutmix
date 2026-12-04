@@ -11,9 +11,12 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -48,11 +51,14 @@ func SetUpLightingNetworkTestEnviroment(ctx context.Context, names string) (test
 		return nil, nil, nil, nil, fmt.Errorf("could not setup network: %w", err)
 	}
 
+	// Each invocation initializes a fresh wallet and channel on its own network.
+	names += "-" + net.Name
+	bitcoinCLI := []string{"bitcoin-cli", "-regtest", "-rpcuser=rpcuser", "-rpcpassword=rpcpassword"}
 	// Create bitcoind regtest node
 	reqbtcd := testcontainers.ContainerRequest{ //nolint:exhaustruct_v5
 		Image:        "polarlightning/bitcoind:29.0",
 		Name:         "bitcoindbackend" + names,
-		WaitingFor:   wait.ForLog("Initialized HTTP server"),
+		WaitingFor:   wait.ForExec(append(bitcoinCLI, "getblockcount")).WithStartupTimeout(time.Minute),
 		ExposedPorts: []string{"18443/tcp", "18444/tcp", "28334/tcp", "28335/tcp", "28336/tcp"},
 		Networks:     []string{net.Name},
 
@@ -62,7 +68,6 @@ func SetUpLightingNetworkTestEnviroment(ctx context.Context, names string) (test
 	btcdC, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ //nolint:exhaustruct_v5
 		ContainerRequest: reqbtcd,
 		Started:          true,
-		Reuse:            true,
 	})
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("could not setup bitcoind %w", err)
@@ -74,21 +79,51 @@ func SetUpLightingNetworkTestEnviroment(ctx context.Context, names string) (test
 		return nil, nil, nil, nil, fmt.Errorf("could not get ContainerIP %w", err)
 	}
 
-	_, _, err = btcdC.Exec(ctx, []string{"bitcoin-cli", "-regtest", "-rpcuser=rpcuser", "-rpcpassword=rpcpassword", "createwallet", "wallet"})
+	bitcoinRPC := func(method string, args ...string) (string, error) {
+		cmd := append(append(bitcoinCLI, method), args...)
+		status, reader, err := btcdC.Exec(ctx, cmd, exec.Multiplexed())
+		if err != nil {
+			return "", fmt.Errorf("bitcoin-cli %s: %w", method, err)
+		}
+		output, err := io.ReadAll(reader)
+		if err != nil {
+			return "", fmt.Errorf("reading bitcoin-cli %s output (exit %d): %w", method, status, err)
+		}
+		text := strings.TrimSpace(string(output))
+		if status != 0 {
+			text = strings.NewReplacer("rpcuser", "[redacted]", "rpcpassword", "[redacted]").Replace(text)
+			return "", fmt.Errorf("bitcoin-cli %s exited %d: %s", method, status, text)
+		}
+		return text, nil
+	}
+	if _, err := bitcoinRPC("createwallet", "wallet"); err != nil {
+		return nil, nil, nil, nil, err
+	}
+	if _, err := bitcoinRPC("-generate", "101"); err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("mining initial blocks: %w", err)
+	}
+	count, err := bitcoinRPC("getblockcount")
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("could not create wallet  %w", err)
+		return nil, nil, nil, nil, err
+	}
+	height, err := strconv.Atoi(count)
+	if err != nil || height < 101 {
+		return nil, nil, nil, nil, fmt.Errorf("expected regtest height >= 101 before starting Alice, got %q", count)
 	}
 
-	_, _, err = btcdC.Exec(ctx, []string{"bitcoin-cli", "-regtest", "-rpcuser=rpcuser", "-rpcpassword=rpcpassword", "-generate", "101"})
-
-	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("could not create blocks  %w", err)
+	lndReady := func() wait.Strategy {
+		return wait.ForExec([]string{"lncli", "--network=regtest", "--tlscertpath=/home/lnd/.lnd/tls.cert", "--macaroonpath=/home/lnd/.lnd/data/chain/bitcoin/regtest/admin.macaroon", "getinfo"}).WithStartupTimeout(time.Minute).WithResponseMatcher(func(r io.Reader) bool {
+			var info struct {
+				Synced bool `json:"synced_to_chain"`
+			}
+			return json.NewDecoder(r).Decode(&info) == nil && info.Synced
+		})
 	}
 
 	// create Alice node LND
 	reqlndAlice := testcontainers.ContainerRequest{ //nolint:exhaustruct_v5
 		Image:        "polarlightning/lnd:0.19.2-beta",
-		WaitingFor:   wait.ForLog("Server listening on").AsRegexp(),
+		WaitingFor:   lndReady(),
 		ExposedPorts: []string{"18445/tcp", "10009/tcp", "8080/tcp", "9735/tcp"},
 		Name:         "lndAlice" + names,
 		Networks:     []string{net.Name},
@@ -97,7 +132,6 @@ func SetUpLightingNetworkTestEnviroment(ctx context.Context, names string) (test
 
 	lndAliceC, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ //nolint:exhaustruct_v5
 		ContainerRequest: reqlndAlice,
-		Reuse:            true,
 		Started:          true,
 	})
 	if err != nil {
@@ -131,13 +165,13 @@ func SetUpLightingNetworkTestEnviroment(ctx context.Context, names string) (test
 	}
 
 	// fund Alice node
-	_, _, err = btcdC.Exec(ctx, []string{"bitcoin-cli", "-regtest", "-rpcuser=rpcuser", "-rpcpassword=rpcpassword", "sendtoaddress", address.Address, "10"})
+	_, err = bitcoinRPC("sendtoaddress", address.Address, "10")
 
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("could not fund Alice's wallet  %w", err)
 	}
 
-	_, _, err = btcdC.Exec(ctx, []string{"bitcoin-cli", "-regtest", "-rpcuser=rpcuser", "-rpcpassword=rpcpassword", "-generate", "10"})
+	_, err = bitcoinRPC("-generate", "10")
 
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("could not create blocks  %w", err)
@@ -153,7 +187,7 @@ func SetUpLightingNetworkTestEnviroment(ctx context.Context, names string) (test
 
 	reqLndBob := testcontainers.ContainerRequest{ //nolint:exhaustruct_v5
 		Image:        "polarlightning/lnd:0.19.2-beta",
-		WaitingFor:   wait.ForLog("Server listening on").AsRegexp(),
+		WaitingFor:   lndReady(),
 		ExposedPorts: []string{"18446/tcp", "9736/tcp", "10009/tcp", "8081/tcp"},
 		Name:         "lndBob" + names,
 
@@ -164,7 +198,6 @@ func SetUpLightingNetworkTestEnviroment(ctx context.Context, names string) (test
 	LndBobC, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ //nolint:exhaustruct_v5
 		ContainerRequest: reqLndBob,
 		Started:          true,
-		Reuse:            true,
 	})
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("could not create Bob lnd container: %w", err)
@@ -221,7 +254,7 @@ func SetUpLightingNetworkTestEnviroment(ctx context.Context, names string) (test
 		return nil, nil, nil, nil, fmt.Errorf("could not get nodeInfo  %w ", err)
 	}
 
-	_, _, err = btcdC.Exec(ctx, []string{"bitcoin-cli", "-regtest", "-rpcuser=rpcuser", "-rpcpassword=rpcpassword", "-generate", "50"})
+	_, err = bitcoinRPC("-generate", "50")
 
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("could not create blocks  %w", err)
@@ -323,7 +356,6 @@ func SetUpLightingNetworkTestEnviroment(ctx context.Context, names string) (test
 	aliceLnbitsC, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ //nolint:exhaustruct_v5
 		ContainerRequest: aliceLnbitsContainerReq,
 		Started:          true,
-		Reuse:            true,
 	})
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("could not get aliceLnbitsC %w", err)

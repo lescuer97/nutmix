@@ -19,9 +19,7 @@ import (
 	"github.com/lescuer97/nutmix/internal/mint"
 	"github.com/lescuer97/nutmix/internal/signer"
 	"github.com/lescuer97/nutmix/pkg/crypto"
-	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 var (
@@ -38,10 +36,7 @@ func TestRoutesHTLCSwapMelt(t *testing.T) {
 		postgres.WithDatabase("postgres"),
 		postgres.WithUsername(postgresuser),
 		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
+		postgresWaitStrategy(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -384,10 +379,7 @@ func TestHTLCMultisigSigning(t *testing.T) {
 		postgres.WithDatabase("postgres"),
 		postgres.WithUsername(postgresuser),
 		postgres.WithPassword(posgrespassword),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(5*time.Second)),
+		postgresWaitStrategy(),
 	)
 	if err != nil {
 		t.Fatal(err)
