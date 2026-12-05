@@ -153,10 +153,10 @@ func seedStatsIntegrationFixtures(t *testing.T, ctx context.Context, db postgres
 		t.Fatalf("insert proofs: %v", err)
 	}
 
-	if _, err := tx.Exec(ctx, `INSERT INTO recovery_signature (id, amount, "B_", "C_", created_at, dleq_e, dleq_s) VALUES
-		('ks-sat', 12, decode('07', 'hex'), decode('08', 'hex'), 14, NULL, NULL),
-		('ks-usd', 13, decode('09', 'hex'), decode('0a', 'hex'), 24, NULL, NULL)`); err != nil {
-		t.Fatalf("insert recovery_signature: %v", err)
+	if _, err := tx.Exec(ctx, `INSERT INTO blind_signatures (id, amount, "C_", created_at, state) VALUES
+		('ks-sat', 12, decode('08', 'hex'), 14, 'SIGNED'),
+		('ks-usd', 13, decode('0a', 'hex'), 24, 'SIGNED')`); err != nil {
+		t.Fatalf("insert blind_signatures: %v", err)
 	}
 
 	if err := db.Commit(ctx, tx); err != nil {

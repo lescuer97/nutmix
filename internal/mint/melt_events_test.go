@@ -34,19 +34,23 @@ type meltEventDB struct { //nolint:govet // Test double field order is not perfo
 	commitErrAt int
 	rollbackErr error
 
-	quote   cashu.MeltRequestDB
-	proofs  map[string]cashu.Proof
-	deleted map[string]bool
-	change  map[string][]cashu.BlindedMessage
+	quote       cashu.MeltRequestDB
+	proofs      map[string]cashu.Proof
+	deleted     map[string]bool
+	change      map[string][]cashu.BlindedMessage
+	outputState map[string]string
+	recovery    map[string]cashu.RecoverSigDB
 
 	staged []func()
 }
 
 func newMeltEventDB() *meltEventDB {
 	return &meltEventDB{ //nolint:exhaustruct // Only the maps need initialising.
-		proofs:  make(map[string]cashu.Proof),
-		deleted: make(map[string]bool),
-		change:  make(map[string][]cashu.BlindedMessage),
+		proofs:      make(map[string]cashu.Proof),
+		deleted:     make(map[string]bool),
+		change:      make(map[string][]cashu.BlindedMessage),
+		outputState: make(map[string]string),
+		recovery:    make(map[string]cashu.RecoverSigDB),
 	}
 }
 
@@ -117,8 +121,14 @@ func (db *meltEventDB) GetProofsFromSecretCurve(_ pgx.Tx, ys []cashu.WrappedPubl
 	return proofs, nil
 }
 
-func (db *meltEventDB) GetRestoreSigsFromBlindedMessages(pgx.Tx, []cashu.WrappedPublicKey) ([]cashu.RecoverSigDB, error) {
-	return nil, nil
+func (db *meltEventDB) GetRestoreSigsFromBlindedMessages(_ pgx.Tx, keys []cashu.WrappedPublicKey) ([]cashu.RecoverSigDB, error) {
+	var result []cashu.RecoverSigDB
+	for _, key := range keys {
+		if sig, ok := db.recovery[key.ToHex()]; ok {
+			result = append(result, sig)
+		}
+	}
+	return result, nil
 }
 
 func (db *meltEventDB) GetMeltChangeByQuote(_ pgx.Tx, quote string) ([]cashu.MeltChange, error) {
@@ -191,16 +201,58 @@ func (db *meltEventDB) ChangeCheckingId(_ pgx.Tx, _ string, checkingId string) e
 
 func (db *meltEventDB) SaveMeltChange(_ pgx.Tx, change []cashu.BlindedMessage, quote string) error {
 	staged := append([]cashu.BlindedMessage(nil), change...)
-	db.staged = append(db.staged, func() { db.change[quote] = append(db.change[quote], staged...) })
+	for _, message := range staged {
+		if _, ok := db.outputState[message.B_.ToHex()]; ok {
+			return cashu.ErrBlindMessageAlreadySigned
+		}
+	}
+	db.staged = append(db.staged, func() {
+		db.change[quote] = staged
+		for _, message := range staged {
+			db.outputState[message.B_.ToHex()] = "PENDING"
+		}
+	})
 	return nil
 }
 
 func (db *meltEventDB) DeleteChangeByQuote(_ pgx.Tx, quote string) error {
-	db.staged = append(db.staged, func() { delete(db.change, quote) })
+	db.staged = append(db.staged, func() {
+		for _, message := range db.change[quote] {
+			key := message.B_.ToHex()
+			if db.outputState[key] == "PENDING" {
+				delete(db.outputState, key)
+			}
+		}
+		delete(db.change, quote)
+	})
 	return nil
 }
 
-func (db *meltEventDB) SaveRestoreSigs(pgx.Tx, []cashu.RecoverSigDB) error { return nil }
+func (db *meltEventDB) SaveRestoreSigs(_ pgx.Tx, sigs []cashu.RecoverSigDB) error {
+	for _, sig := range sigs {
+		key := sig.B_.ToHex()
+		if db.outputState[key] != "PENDING" {
+			return errors.New("missing pending output")
+		}
+		db.staged = append(db.staged, func() {
+			db.outputState[key] = "SIGNED"
+			db.recovery[key] = sig
+		})
+	}
+	return nil
+}
+
+func (db *meltEventDB) FinishMeltChange(_ pgx.Tx, quote string) error {
+	db.staged = append(db.staged, func() {
+		for _, message := range db.change[quote] {
+			key := message.B_.ToHex()
+			if db.outputState[key] == "PENDING" {
+				db.outputState[key] = "UNUSED"
+			}
+		}
+	})
+	return nil
+}
 
 // meltEventSigner is a Docker-independent signer double. The embedded Signer
 // makes any unexpected call fail loudly instead of silently succeeding.

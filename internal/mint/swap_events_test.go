@@ -34,6 +34,7 @@ type swapEventDB struct { //nolint:govet // Test double field order is not perfo
 	rollbackErr        error
 	saveRestoreSigsErr error
 
+	reserved  map[string]bool
 	committed map[string]cashu.ProofState
 	deleted   map[string]bool
 	staged    []swapEventOp
@@ -41,6 +42,7 @@ type swapEventDB struct { //nolint:govet // Test double field order is not perfo
 
 func newSwapEventDB() *swapEventDB {
 	return &swapEventDB{ //nolint:exhaustruct // Only the maps need initialising.
+		reserved:  make(map[string]bool),
 		committed: make(map[string]cashu.ProofState),
 		deleted:   make(map[string]bool),
 	}
@@ -85,6 +87,14 @@ func (db *swapEventDB) Rollback(context.Context, pgx.Tx) error {
 
 func (db *swapEventDB) apply(op swapEventOp) {
 	switch op.kind {
+	case "reserve":
+		for _, key := range op.keys {
+			db.reserved[key] = true
+		}
+	case "release":
+		for _, key := range op.keys {
+			delete(db.reserved, key)
+		}
 	case "state":
 		for _, key := range op.keys {
 			db.committed[key] = op.state
@@ -112,6 +122,24 @@ func (db *swapEventDB) GetProofsFromSecretCurve(pgx.Tx, []cashu.WrappedPublicKey
 
 func (db *swapEventDB) GetRestoreSigsFromBlindedMessages(pgx.Tx, []cashu.WrappedPublicKey) ([]cashu.RecoverSigDB, error) {
 	return nil, nil
+}
+
+func (db *swapEventDB) ReserveBlindMessages(_ pgx.Tx, outputs []cashu.BlindedMessage) error {
+	for _, output := range outputs {
+		key := output.B_.ToHex()
+		if db.reserved[key] {
+			return cashu.ErrBlindMessageAlreadySigned
+		}
+		db.staged = append(db.staged, swapEventOp{kind: "reserve", keys: []string{key}})
+	}
+	return nil
+}
+
+func (db *swapEventDB) ReleaseBlindMessages(_ pgx.Tx, outputs []cashu.BlindedMessage) error {
+	for _, output := range outputs {
+		db.staged = append(db.staged, swapEventOp{kind: "release", keys: []string{output.B_.ToHex()}})
+	}
+	return nil
 }
 
 func (db *swapEventDB) SaveProof(_ pgx.Tx, proofs []cashu.Proof) error {
@@ -322,6 +350,9 @@ func TestExecuteSwapEmitsUnspentAfterConfirmedCleanup(t *testing.T) {
 	assertEventStates(t, drainEvents(run.events), []cashu.ProofState{cashu.PROOF_UNSPENT})
 	if _, exists := db.committed[run.proofY]; exists {
 		t.Fatalf("committed proof still present after cleanup: %q", db.committed[run.proofY])
+	}
+	if len(db.reserved) != 0 {
+		t.Fatal("output reservation still present after confirmed cleanup")
 	}
 	if !db.deleted[run.proofY] {
 		t.Fatal("proof was not deleted from the committed view")

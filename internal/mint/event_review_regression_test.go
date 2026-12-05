@@ -54,23 +54,34 @@ func (s reviewSigner) SignBlindMessages(messages []cashu.BlindedMessage) ([]cash
 		s.sign()
 	}
 	signatures := make([]cashu.BlindSignature, len(messages))
+	recovery := make([]cashu.RecoverSigDB, len(messages))
 	for i, message := range messages {
+		recovery[i] = cashu.RecoverSigDB{Id: message.Id, Amount: message.Amount, B_: message.B_, C_: message.B_}
 		signatures[i] = cashu.BlindSignature{Id: message.Id, Amount: message.Amount, C_: message.B_} //nolint:exhaustruct // Cryptographic signing is unrelated to ordering.
 	}
-	return signatures, nil, nil
+	return signatures, recovery, nil
+}
+
+func reviewUnpaidMelt(t *testing.T) (*meltEventDB, cashu.PostMeltBolt11Request) {
+	t.Helper()
+	db := newMeltEventDB()
+	db.quote = newMeltEventQuote("review-reservation", cashu.UNPAID)
+	proof := newMeltEventProof(t)
+	proof.Amount = 2 * meltEventAmount
+	output := cashu.BlindedMessage{Id: meltEventKeysetId, B_: proof.C, Amount: 0, Witness: ""}
+	return db, cashu.PostMeltBolt11Request{Quote: db.quote.Quote, Inputs: cashu.Proofs{proof}, Outputs: []cashu.BlindedMessage{output}}
 }
 
 func reviewPendingMelt(t *testing.T) (*meltEventDB, cashu.Proofs, cashu.PostMeltBolt11Request) {
 	t.Helper()
-	db := newMeltEventDB()
-	db.quote = newMeltEventQuote("review-reservation", cashu.PENDING)
-	proofs := cashu.Proofs{newMeltEventProof(t)}
-	proofs[0].Amount = 2 * meltEventAmount
-	proofs.SetPendingAndQuoteRef(db.quote.Quote)
-	db.proofs[proofs[0].Y.ToHex()] = proofs[0]
-	output := cashu.BlindedMessage{Id: meltEventKeysetId, B_: proofs[0].C, Amount: 0, Witness: ""}
-	db.change[db.quote.Quote] = []cashu.BlindedMessage{output}
-	return db, proofs, cashu.PostMeltBolt11Request{Quote: db.quote.Quote, Inputs: proofs, Outputs: []cashu.BlindedMessage{output}}
+	db, request := reviewUnpaidMelt(t)
+	db.quote.State = cashu.PENDING
+	request.Inputs.SetPendingAndQuoteRef(request.Quote)
+	proof := request.Inputs[0]
+	db.proofs[proof.Y.ToHex()] = proof
+	db.change[request.Quote] = request.Outputs
+	db.outputState[request.Outputs[0].B_.ToHex()] = "PENDING"
+	return db, request.Inputs, request
 }
 
 func TestReviewMeltSameInputRetryRejectsStaleGeneration(t *testing.T) {
@@ -354,9 +365,7 @@ func TestReviewSameReservationUpdateDoesNotInvalidateSettlement(t *testing.T) {
 }
 
 func TestReviewDefiniteReservationRollbackDoesNotAdvanceGeneration(t *testing.T) {
-	db, _, request := reviewPendingMelt(t)
-	db.quote.State = cashu.UNPAID
-	db.proofs = make(map[string]cashu.Proof)
+	db, request := reviewUnpaidMelt(t)
 	db.commitErrAt = 1
 	m := newEventMint(db, newMeltEventSuccessBackend(), nil)
 	op := m.beginMeltOperation(request.Quote)
@@ -376,9 +385,7 @@ func TestReviewDefiniteReservationRollbackDoesNotAdvanceGeneration(t *testing.T)
 }
 
 func TestReviewInitialReadCapturesReservationUnderLock(t *testing.T) {
-	db, _, request := reviewPendingMelt(t)
-	db.quote.State = cashu.UNPAID
-	db.proofs = make(map[string]cashu.Proof)
+	db, request := reviewUnpaidMelt(t)
 	m := newEventMint(db, newMeltEventSuccessBackend(), nil)
 	op := m.beginMeltOperation(request.Quote)
 	if _, err := m.reserveMeltInputsAndMarkPending(context.Background(), request); err != nil {
@@ -401,9 +408,7 @@ func TestReviewInitialReadCapturesReservationUnderLock(t *testing.T) {
 }
 
 func TestReviewAmbiguousAppliedReservationFencesOldPaymentResult(t *testing.T) {
-	base, _, request := reviewPendingMelt(t)
-	base.quote.State = cashu.UNPAID
-	base.proofs = make(map[string]cashu.Proof)
+	base, request := reviewUnpaidMelt(t)
 	base.rollbackErr = pgx.ErrTxClosed
 	db := &reviewTxDB{meltEventDB: base, open: make(map[pgx.Tx]bool), afterCommit: nil, commitError: errors.New("commit response lost")}
 	m := newEventMint(db, newMeltEventSuccessBackend(), nil)
@@ -425,12 +430,10 @@ func TestReviewAmbiguousAppliedReservationFencesOldPaymentResult(t *testing.T) {
 }
 
 func TestReviewMeltOperationCleanupAndCommitFence(t *testing.T) {
-	db, _, request := reviewPendingMelt(t)
+	db, request := reviewUnpaidMelt(t)
 	m := newEventMint(db, newMeltEventSuccessBackend(), nil)
 	old := m.beginMeltOperation(request.Quote)
 	other := m.beginMeltOperation("unrelated")
-	db.quote.State = cashu.UNPAID
-	db.proofs = make(map[string]cashu.Proof)
 	db.commitErrAt = db.commits + 1
 	db.rollbackErr = pgx.ErrTxClosed
 	if _, err := m.reserveMeltInputsAndMarkPending(context.Background(), request); err == nil {

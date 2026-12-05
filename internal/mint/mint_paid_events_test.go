@@ -31,6 +31,21 @@ func newMintPaidEventDB(mintQuote cashu.MintRequestDB) *mintPaidEventDB {
 	}
 }
 
+// Issuance ordering tests use an empty output list.
+func (db *mintPaidEventDB) ReserveBlindMessages(_ pgx.Tx, outputs []cashu.BlindedMessage) error {
+	if len(outputs) != 0 {
+		return errors.New("unexpected mint outputs")
+	}
+	return nil
+}
+
+func (db *mintPaidEventDB) SaveMintOutputRefs(_ pgx.Tx, quote string, outputs []cashu.BlindedMessage) error {
+	if quote != db.mintQuote.Quote || len(outputs) != 0 {
+		return errors.New("unexpected mint output refs")
+	}
+	return nil
+}
+
 func (db *mintPaidEventDB) GetMintRequestById(pgx.Tx, string) (cashu.MintRequestDB, error) {
 	return db.mintQuote, nil
 }

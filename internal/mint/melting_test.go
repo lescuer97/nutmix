@@ -246,7 +246,7 @@ func TestRefreshMeltQuoteReturnsChangeOnSettle(t *testing.T) {
 	mint := SetupMintWithLightningMockPostgres(t)
 
 	// 15 sats of proofs, 2 sat invoice, 10 sat fake fee -> overpaid = 3 -> change [1, 2]
-	blankKeys := setupPendingMeltWithChange(t, mint, "quote-change-ok", 2, []uint64{8, 4, 2, 1}, 2)
+	blankKeys := setupPendingMeltWithChange(t, mint, "quote-change-ok", 2, []uint64{8, 4, 2, 1}, 3)
 
 	quote, err := mint.RefreshMeltQuoteState(context.Background(), "quote-change-ok")
 	if err != nil {
@@ -260,14 +260,11 @@ func TestRefreshMeltQuoteReturnsChangeOnSettle(t *testing.T) {
 	if len(quote.Change) != 2 {
 		t.Fatalf("expected 2 change signatures, got: %d", len(quote.Change))
 	}
-	// ponytail: row order from melt_change_message is not guaranteed (no ordinal
-	// column) — assert the multiset of amounts, not positions.
-	changeAmounts := map[uint64]bool{quote.Change[0].Amount: true, quote.Change[1].Amount: true}
-	if !changeAmounts[1] || !changeAmounts[2] {
-		t.Errorf("change amounts should be {1, 2}, got: [%d %d]", quote.Change[0].Amount, quote.Change[1].Amount)
+	if quote.Change[0].Amount != 1 || quote.Change[1].Amount != 2 {
+		t.Fatalf("expected change amounts [1 2], got [%d %d]", quote.Change[0].Amount, quote.Change[1].Amount)
 	}
 
-	// signatures must have been persisted for both blank outputs
+	// The signed prefix is recoverable; the excess blank remains referenced but unused.
 	ctx := context.Background()
 	tx, err := mint.MintDB.GetTx(ctx)
 	if err != nil {
@@ -279,16 +276,61 @@ func TestRefreshMeltQuoteReturnsChangeOnSettle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRestoreSigsFromBlindedMessages: %v", err)
 	}
-	if len(restoreSigs) != 2 {
-		t.Errorf("expected restore sigs for both blank outputs, got: %d", len(restoreSigs))
+	if len(restoreSigs) != len(quote.Change) {
+		t.Fatalf("expected %d recoverable signatures, got %d", len(quote.Change), len(restoreSigs))
+	}
+	byOutput := make(map[string]cashu.RecoverSigDB)
+	for _, sig := range restoreSigs {
+		byOutput[sig.B_.ToHex()] = sig
+	}
+	for i, want := range quote.Change {
+		got, ok := byOutput[blankKeys[i].ToHex()]
+		if !ok || got.Amount != want.Amount || got.C_.ToHex() != want.C_.ToHex() {
+			t.Fatalf("recovery signature for blank %d does not match returned change", i)
+		}
 	}
 
 	remainingChange, err := mint.MintDB.GetMeltChangeByQuote(tx, "quote-change-ok")
 	if err != nil {
 		t.Fatalf("GetMeltChangeByQuote: %v", err)
 	}
-	if len(remainingChange) != 0 {
-		t.Errorf("change messages should be deleted after signing, got: %d", len(remainingChange))
+	if len(remainingChange) != len(blankKeys) {
+		t.Fatalf("expected %d retained blanks, got %d", len(blankKeys), len(remainingChange))
+	}
+	for i, blank := range remainingChange {
+		if blank.B_.ToHex() != blankKeys[i].ToHex() || blank.Quote != quote.Quote {
+			t.Fatalf("change reference %d = %+v, want %s on quote %s", i, blank, blankKeys[i], quote.Quote)
+		}
+	}
+	var state string
+	if err := tx.QueryRow(ctx, `SELECT state FROM blind_messages WHERE "B_" = $1`, blankKeys[2]).Scan(&state); err != nil || state != "UNUSED" {
+		t.Fatalf("excess blank state = %q, err = %v; want UNUSED", state, err)
+	}
+}
+
+func TestRefreshMeltQuoteReleasesBlanksOnFailure(t *testing.T) {
+	mint := SetupMintWithLightningMockPostgres(t)
+	mint.LightningBackend = lightning.FakeWallet{Network: *mint.LightningBackend.GetNetwork(), NodeStatus: lightning.ONLINE_STATUS, UnpurposeErrors: []lightning.FakeWalletError{lightning.FailQueryFailed}}
+	const id = "quote-release"
+	keys := setupPendingMeltWithChange(t, mint, id, 2, []uint64{8}, 2)
+	ctx := context.Background()
+	quote, err := mint.RefreshMeltQuoteState(ctx, id)
+	if err != nil || quote.State != cashu.UNPAID {
+		t.Fatalf("failed payment: state = %s, err = %v", quote.State, err)
+	}
+	tx, err := mint.MintDB.GetTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mint.MintDB.Rollback(ctx, tx) }()
+	var cleared bool
+	if err := tx.QueryRow(ctx, `SELECT output_b_refs IS NULL FROM melt_request WHERE quote = $1`, id).Scan(&cleared); err != nil || !cleared {
+		t.Fatalf("references cleared = %v, err = %v", cleared, err)
+	}
+	for _, key := range keys {
+		if err := mint.MintDB.ReserveBlindMessages(tx, []cashu.BlindedMessage{{Id: testSatKeysetId, B_: key, Amount: 1}}); err != nil {
+			t.Fatalf("released blank cannot be reserved again: %v", err)
+		}
 	}
 }
 
