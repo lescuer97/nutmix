@@ -133,10 +133,10 @@ web-build-prod:
     set -euo pipefail
     echo "Building web packages (prod, minified)"
     cd internal/routes/admin/static
-    rm -rf dist/js
+    rm -rf dist/js dist/css
     mkdir -p dist/js dist/css
     bun build src/index.js src/modules/chart.js --outdir=dist/js --target=browser --format=esm --minify
-    cp *.css dist/css/
+    bun build dashboard.css --outfile=dist/css/app.css --target=browser --minify
 
 # builds web packages for local development
 web-build-dev:
@@ -144,10 +144,10 @@ web-build-dev:
     set -euo pipefail
     echo "Building web packages (dev, unminified)"
     cd internal/routes/admin/static
-    rm -rf dist/js
+    rm -rf dist/js dist/css
     mkdir -p dist/js dist/css
     bun build src/index.js src/modules/chart.js --outdir=dist/js --target=browser --minify --format=esm --sourcemap=inline
-    cp *.css dist/css/
+    bun build dashboard.css --outfile=dist/css/app.css --target=browser
 
 # Dev recipe
 dev: 

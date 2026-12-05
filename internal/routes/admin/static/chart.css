@@ -156,6 +156,14 @@
   background-color: var(--accent-cyan);
 }
 
+.legend-green::before {
+  background-color: #22c55e;
+}
+
+.legend-red::before {
+  background-color: #ef4444;
+}
+
 /* Chart Summary Card */
 .chart-summary-card {
   background: var(--bg-secondary);
