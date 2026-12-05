@@ -2,8 +2,9 @@ package mockdb
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
+	"fmt"
+	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -23,7 +24,10 @@ type MockDB struct {
 	UpdateNostrNotificationConfigErr error
 	NostrNotificationConfig          *utils.NostrNotificationConfig
 	LastLightningSearch              *string
-	MeltChange                       []cashu.MeltChange
+	outputsMu                        sync.Mutex
+	blindMessages                    map[string]blindReservation
+	mintOutputRefs                   map[string][]string
+	meltOutputRefs                   map[string][]string
 	Proofs                           []cashu.Proof
 	Stats                            []database.StatsSnapshot
 	RecoverSigDB                     []cashu.RecoverSigDB
@@ -271,19 +275,45 @@ func (m *MockDB) SetProofsState(tx pgx.Tx, proofs cashu.Proofs, state cashu.Proo
 }
 
 func (m *MockDB) GetRestoreSigsFromBlindedMessages(tx pgx.Tx, B_ []cashu.WrappedPublicKey) ([]cashu.RecoverSigDB, error) {
+	m.outputsMu.Lock()
+	defer m.outputsMu.Unlock()
+	wanted := make(map[string]bool, len(B_))
+	for _, key := range B_ {
+		wanted[key.ToHex()] = true
+	}
 	var restore []cashu.RecoverSigDB
-	for _, blindMessage := range B_ {
-		for _, record := range m.RecoverSigDB {
-			B_Hex := hex.EncodeToString(record.B_.SerializeCompressed())
-			if blindMessage.ToHex() == B_Hex {
-				restore = append(restore, record)
-			}
+	for _, sig := range m.RecoverSigDB {
+		if wanted[sig.B_.ToHex()] {
+			restore = append(restore, sig)
 		}
 	}
 	return restore, nil
 }
 
 func (m *MockDB) SaveRestoreSigs(tx pgx.Tx, recover_sigs []cashu.RecoverSigDB) error {
+	m.outputsMu.Lock()
+	defer m.outputsMu.Unlock()
+	signed := make(map[string]bool, len(recover_sigs))
+	signatures := make(map[string]bool, len(m.RecoverSigDB)+len(recover_sigs))
+	for _, sig := range m.RecoverSigDB {
+		signatures[sig.C_.ToHex()] = true
+	}
+	for _, sig := range recover_sigs {
+		b, c := sig.B_.ToHex(), sig.C_.ToHex()
+		r := m.blindMessages[b]
+		if r.state != pending || r.output.Id != sig.Id || signed[b] {
+			return databaseError(fmt.Errorf("no pending reservation for %s in keyset %s", b, sig.Id))
+		}
+		if signatures[c] {
+			return databaseError(fmt.Errorf("duplicate blind signature %s", c))
+		}
+		signed[b], signatures[c] = true, true
+	}
+	for key := range signed {
+		r := m.blindMessages[key]
+		r.state = reservationSigned
+		m.blindMessages[key] = r
+	}
 	m.RecoverSigDB = append(m.RecoverSigDB, recover_sigs...)
 	return nil
 }

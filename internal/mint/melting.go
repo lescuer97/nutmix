@@ -417,16 +417,8 @@ func (m *Mint) refreshMeltQuoteStateForOperation(ctx context.Context, quoteId st
 
 		if status == lightning.SETTLED {
 			settleTx := resultTx
-			if len(quote.Change) > 0 {
-				err = m.MintDB.SaveRestoreSigs(settleTx, recoverySigs)
-				if err != nil {
-					return quote, fmt.Errorf("m.MintDB.SaveRestoreSigs(sigs) %w", err)
-				}
-
-				err = m.MintDB.DeleteChangeByQuote(settleTx, quote.Quote)
-				if err != nil {
-					return quote, fmt.Errorf("m.MintDB.DeleteChangeByQuote(quote.Quote) %w", err)
-				}
+			if err := m.finishMeltChange(settleTx, quote.Quote, recoverySigs); err != nil {
+				return quote, err
 			}
 
 			err = m.MintDB.SetProofsState(settleTx, pending_proofs, cashu.PROOF_SPENT)
@@ -828,7 +820,7 @@ func (m *Mint) attemptMeltPaymentForOperation(ctx context.Context, meltRequest c
 				}
 				errDb = m.MintDB.DeleteChangeByQuote(lnStatusTx, quote.Quote)
 				if errDb != nil {
-					return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.DeleteChangeByQuote(lnStatusTx, quote.Quote) %w", err)
+					return cashu.MeltRequestDB{}, cashu.Amount{}, fmt.Errorf("m.MintDB.DeleteChangeByQuote(lnStatusTx, quote.Quote) %w", errDb)
 				}
 			}
 			err = m.MintDB.Commit(ctx, lnStatusTx)
@@ -896,6 +888,19 @@ func (m *Mint) finalizePaidBolt11Melt(ctx context.Context, meltData bolt11MeltDa
 	op := m.beginMeltOperation(meltRequest.Quote)
 	defer m.endMeltOperation(op)
 	return m.finalizeMeltForOperation(ctx, meltData, meltRequest, quote, paidLightningFeeSat, op)
+}
+
+func (m *Mint) finishMeltChange(tx pgx.Tx, quote string, signed []cashu.RecoverSigDB) error {
+
+	if len(signed) > 0 {
+		if err := m.MintDB.SaveRestoreSigs(tx, signed); err != nil {
+			return fmt.Errorf("save signed melt change: %w", err)
+		}
+	}
+	if err := m.MintDB.FinishMeltChange(tx, quote); err != nil {
+		return fmt.Errorf("finish melt change: %w", err)
+	}
+	return nil
 }
 
 func (m *Mint) finalizeMeltForOperation(ctx context.Context, meltData bolt11MeltData, meltRequest cashu.PostMeltBolt11Request, quote cashu.MeltRequestDB, paidLightningFeeSat cashu.Amount, op *meltOperation) (cashu.MeltRequestDB, cashu.PostMeltQuoteBolt11Response, cashu.Proofs, error) {
@@ -971,19 +976,10 @@ func (m *Mint) finalizeMeltForOperation(ctx context.Context, meltData bolt11Melt
 	}
 	meltRequest.Inputs = proofs
 	response := quote.GetPostMeltQuoteResponse()
-	if len(recoverySigs) > 0 {
-		err = m.MintDB.SaveRestoreSigs(paidLnxTx, recoverySigs)
-		if err != nil {
-			slog.Error("recoverySigsDb", slog.String(utils.LogExtraInfo, fmt.Sprintf("%+v", recoverySigs)))
-			return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, fmt.Errorf("m.MintDB.SaveRestoreSigs(paidLnxTx, recoverySigsDb) %w", err)
-		}
-
-		err = m.MintDB.DeleteChangeByQuote(paidLnxTx, quote.Quote)
-		if err != nil {
-			return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, fmt.Errorf("m.MintDB.DeleteChangeByQuote(paidLnxTx, quote.Quote) %w", err)
-		}
-		response.Change = blindSigs
+	if err := m.finishMeltChange(paidLnxTx, quote.Quote, recoverySigs); err != nil {
+		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, err
 	}
+	response.Change = blindSigs
 
 	err = m.MintDB.ChangeMeltRequestState(paidLnxTx, quote.Quote, quote.State, quote.Melted, quote.FeePaid)
 	if err != nil {

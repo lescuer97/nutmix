@@ -90,6 +90,27 @@ type LightningActivityRow struct {
 	SeenAt  int64
 }
 
+type BlindIssuanceState string
+
+const (
+	BlindPending BlindIssuanceState = "PENDING"
+	BlindSigned  BlindIssuanceState = "SIGNED"
+	BlindUnused  BlindIssuanceState = "UNUSED"
+)
+
+type BlindedMessageDb struct {
+	cashu.BlindedMessage
+	CreatedAt  uint64             `db:"created_at"`
+	State      BlindIssuanceState `db:"state"`
+	BlindSigID []byte             `db:"blind_sig_id"`
+}
+
+type BlindedSigDb struct {
+	cashu.BlindSignature
+	CreatedAt uint64             `db:"created_at"`
+	State     BlindIssuanceState `db:"state"`
+}
+
 type MintDB interface {
 	GetTx(ctx context.Context) (pgx.Tx, error)
 	Commit(ctx context.Context, tx pgx.Tx) error
@@ -134,6 +155,10 @@ type MintDB interface {
 	GetNostrNotificationConfig(tx pgx.Tx) (*utils.NostrNotificationConfig, error)
 	UpdateNostrNotificationConfig(tx pgx.Tx, config utils.NostrNotificationConfig) error
 
+	ReserveBlindMessages(tx pgx.Tx, outputs []cashu.BlindedMessage) error
+	ReleaseBlindMessages(tx pgx.Tx, outputs []cashu.BlindedMessage) error
+	SaveMintOutputRefs(tx pgx.Tx, quote string, outputs []cashu.BlindedMessage) error
+	FinishMeltChange(tx pgx.Tx, quote string) error
 	SaveMeltChange(tx pgx.Tx, change []cashu.BlindedMessage, quote string) error
 	GetMeltChangeByQuote(tx pgx.Tx, quote string) ([]cashu.MeltChange, error)
 	DeleteChangeByQuote(tx pgx.Tx, quote string) error

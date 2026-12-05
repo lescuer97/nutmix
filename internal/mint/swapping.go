@@ -32,7 +32,7 @@ func (m *Mint) ExecuteSwap(ctx context.Context, request cashu.PostSwapRequest) (
 	blindSignatures, shouldRemovePendingProofs, err := m.signSwapOutputsAndMarkInputsSpent(ctx, proofs, request)
 	if err != nil {
 		if shouldRemovePendingProofs {
-			cleanupErr := m.removePendingSwapProofs(ctx, proofs)
+			cleanupErr := m.removePendingSwapProofs(ctx, proofs, request.Outputs...)
 			if cleanupErr != nil {
 				return cashu.PostSwapResponse{}, fmt.Errorf("m.signSwapOutputsAndMarkInputsSpent(ctx, proofs, request). %w; m.removePendingSwapProofs(proofs). %w", err, cleanupErr)
 			}
@@ -64,6 +64,10 @@ func (m *Mint) reserveSwapInputs(ctx context.Context, request cashu.PostSwapRequ
 	err = m.ValidateOutputsNotSpent(sizeCheckTx, request.Outputs)
 	if err != nil {
 		return nil, fmt.Errorf("m.ValidateOutputsNotSpent(sizeCheckTx, request.Outputs). %w", err)
+	}
+
+	if err := m.MintDB.ReserveBlindMessages(sizeCheckTx, request.Outputs); err != nil {
+		return nil, fmt.Errorf("reserve swap outputs: %w", err)
 	}
 
 	proofs.SetProofsState(cashu.PROOF_PENDING)
@@ -118,14 +122,8 @@ func (m *Mint) signSwapOutputsAndMarkInputsSpent(ctx context.Context, inputs cas
 	}
 	err = m.MintDB.Commit(ctx, afterSigningTx)
 	if err != nil {
-		rollbackErr := m.MintDB.Rollback(ctx, afterSigningTx)
-		if rollbackErr == nil {
-			return nil, true, fmt.Errorf("m.MintDB.Commit(ctx, afterSigningTx). %w", err)
-		}
-		if !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-			slog.Warn("could not rollback failed swap commit", slog.Any("error", rollbackErr))
-		}
-		return nil, false, fmt.Errorf("m.MintDB.Commit(ctx, afterSigningTx). %w", err)
+		// Otherwise the outcome is unknown unless the deferred rollback succeeds.
+		return nil, errors.Is(err, pgx.ErrTxCommitRollback), fmt.Errorf("m.MintDB.Commit(ctx, afterSigningTx). %w", err)
 	}
 	inputs.SetProofsState(cashu.PROOF_SPENT)
 	if m.Observer != nil {
@@ -134,7 +132,7 @@ func (m *Mint) signSwapOutputsAndMarkInputsSpent(ctx context.Context, inputs cas
 	return blindedSignatures, false, nil
 }
 
-func (m *Mint) removePendingSwapProofs(ctx context.Context, proofs cashu.Proofs) error {
+func (m *Mint) removePendingSwapProofs(ctx context.Context, proofs cashu.Proofs, outputs ...cashu.BlindedMessage) error {
 	m.transitionMu.Lock()
 	defer m.transitionMu.Unlock()
 	tx, err := m.MintDB.GetTx(ctx)
@@ -153,6 +151,12 @@ func (m *Mint) removePendingSwapProofs(ctx context.Context, proofs cashu.Proofs)
 	err = m.MintDB.DeleteProofs(tx, proofs)
 	if err != nil {
 		return fmt.Errorf("m.MintDB.DeleteProofs(tx, proofs). %w", err)
+	}
+
+	if len(outputs) > 0 {
+		if err := m.MintDB.ReleaseBlindMessages(tx, outputs); err != nil {
+			return fmt.Errorf("release swap outputs: %w", err)
+		}
 	}
 
 	err = m.MintDB.Commit(ctx, tx)

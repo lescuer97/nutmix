@@ -457,12 +457,14 @@ func privateKeysToDleq(s_key []byte, e_key []byte, sig *cashu.RecoverSigDB) {
 func (pql Postgresql) GetRestoreSigsFromBlindedMessages(tx pgx.Tx, B_ []cashu.WrappedPublicKey) ([]cashu.RecoverSigDB, error) {
 	signaturesList := make([]cashu.RecoverSigDB, 0)
 
-	rows, err := tx.Query(context.Background(), `SELECT id, amount, "C_", "B_", created_at, dleq_e, dleq_s FROM recovery_signature WHERE "B_" = ANY($1)`, B_)
+	rows, err := tx.Query(context.Background(), `SELECT s.id, s.amount, s."C_", m."B_", s.created_at, s.dleq_e, s.dleq_s
+			FROM blind_messages m JOIN blind_signatures s ON s."C_" = m.blind_sig_id
+			WHERE m."B_" = ANY($1) AND m.state = 'SIGNED' AND s.state = 'SIGNED'`, B_)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return signaturesList, nil
 		}
-		return signaturesList, databaseError(fmt.Errorf("error checking for recovery_signature: %w", err))
+		return signaturesList, databaseError(fmt.Errorf("error reading signed blind messages: %w", err))
 	}
 	defer rows.Close()
 
@@ -483,16 +485,13 @@ func (pql Postgresql) GetRestoreSigsFromBlindedMessages(tx pgx.Tx, B_ []cashu.Wr
 		signatures = append(signatures, sig)
 	}
 
-	signaturesList = signatures
-
-	return signaturesList, nil
+	if err := rows.Err(); err != nil {
+		return nil, databaseError(fmt.Errorf("read restore signatures: %w", err))
+	}
+	return signatures, nil
 }
 
 func (pql Postgresql) SaveRestoreSigs(tx pgx.Tx, recover_sigs []cashu.RecoverSigDB) error {
-	entries := make([][]any, 0, len(recover_sigs))
-	columns := []string{"id", "amount", "B_", "C_", "created_at", "dleq_e", "dleq_s"}
-	tableName := "recovery_signature"
-	tries := 0
 
 	for _, sig := range recover_sigs {
 		var dleq_e_bytes, dleq_s_bytes []byte
@@ -502,22 +501,19 @@ func (pql Postgresql) SaveRestoreSigs(tx pgx.Tx, recover_sigs []cashu.RecoverSig
 			dleq_e_bytes = dleq_e[:]
 			dleq_s_bytes = dleq_s[:]
 		}
-		entries = append(entries, []any{sig.Id, sig.Amount, sig.B_, sig.C_, sig.CreatedAt, dleq_e_bytes, dleq_s_bytes})
-	}
-
-	for {
-		tries += 1
-		_, err := tx.CopyFrom(context.Background(), pgx.Identifier{tableName}, columns, pgx.CopyFromRows(entries))
-
-		switch {
-		case err != nil && tries < 3:
-			continue
-		case err != nil && tries >= 3:
-			return databaseError(fmt.Errorf("inserting to DB: %w", err))
-		case err == nil:
-			return nil
+		tag, err := tx.Exec(context.Background(), `WITH signed AS (
+			UPDATE blind_messages SET state = 'SIGNED', blind_sig_id = $1
+			WHERE "B_" = $2 AND id = $3 AND state = 'PENDING' RETURNING id
+		) INSERT INTO blind_signatures ("C_", id, amount, created_at, dleq_e, dleq_s, state)
+		SELECT $1, id, $4, $5, $6, $7, 'SIGNED' FROM signed`, sig.C_, sig.B_, sig.Id, sig.Amount, sig.CreatedAt, dleq_e_bytes, dleq_s_bytes)
+		if err != nil {
+			return databaseError(fmt.Errorf("save restore signature: %w", err))
+		}
+		if tag.RowsAffected() != 1 {
+			return databaseError(fmt.Errorf("no pending reservation for %s in keyset %s", sig.B_, sig.Id))
 		}
 	}
+	return nil
 }
 
 func (pql Postgresql) Close() {
