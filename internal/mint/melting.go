@@ -891,7 +891,6 @@ func (m *Mint) finalizePaidBolt11Melt(ctx context.Context, meltData bolt11MeltDa
 }
 
 func (m *Mint) finishMeltChange(tx pgx.Tx, quote string, signed []cashu.RecoverSigDB) error {
-
 	if len(signed) > 0 {
 		if err := m.MintDB.SaveRestoreSigs(tx, signed); err != nil {
 			return fmt.Errorf("save signed melt change: %w", err)

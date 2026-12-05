@@ -45,7 +45,7 @@ type meltEventDB struct { //nolint:govet // Test double field order is not perfo
 }
 
 func newMeltEventDB() *meltEventDB {
-	return &meltEventDB{ //nolint:exhaustruct // Only the maps need initialising.
+	return &meltEventDB{ //nolint:exhaustruct_v5 // Only the maps need initialising.
 		proofs:      make(map[string]cashu.Proof),
 		deleted:     make(map[string]bool),
 		change:      make(map[string][]cashu.BlindedMessage),
@@ -66,7 +66,7 @@ func (tx *meltEventTx) Rollback(ctx context.Context) error { return tx.db.Rollba
 
 func (db *meltEventDB) GetTx(context.Context) (pgx.Tx, error) {
 	db.staged = nil
-	return &meltEventTx{db: db}, nil //nolint:exhaustruct // Only the routing database matters.
+	return &meltEventTx{db: db}, nil //nolint:exhaustruct_v5 // Only the routing database matters.
 }
 
 func (db *meltEventDB) Commit(context.Context, pgx.Tx) error {
@@ -91,7 +91,7 @@ func (db *meltEventDB) GetMeltRequestById(pgx.Tx, string) (cashu.MeltRequestDB, 
 }
 
 func (db *meltEventDB) GetMintRequestByRequest(pgx.Tx, string) (cashu.MintRequestDB, error) {
-	return cashu.MintRequestDB{}, pgx.ErrNoRows //nolint:exhaustruct // No matching request.
+	return cashu.MintRequestDB{}, pgx.ErrNoRows //nolint:exhaustruct_v5 // No matching request.
 }
 
 func (db *meltEventDB) GetProofsFromQuote(_ pgx.Tx, quote string) (cashu.Proofs, error) {
@@ -135,7 +135,7 @@ func (db *meltEventDB) GetMeltChangeByQuote(_ pgx.Tx, quote string) ([]cashu.Mel
 	messages := db.change[quote]
 	change := make([]cashu.MeltChange, 0, len(messages))
 	for _, message := range messages {
-		change = append(change, cashu.MeltChange{B_: message.B_, Id: message.Id, Quote: quote, CreatedAt: 0}) //nolint:exhaustruct // Only identity fields matter.
+		change = append(change, cashu.MeltChange{B_: message.B_, Id: message.Id, Quote: quote, CreatedAt: 0}) //nolint:exhaustruct_v5 // Only identity fields matter.
 	}
 	return change, nil
 }
@@ -293,7 +293,7 @@ func newMeltEventProof(t *testing.T) cashu.Proof {
 
 	// A plain (non P2PK/HTLC) secret built at runtime so it is not mistaken for
 	// a hardcoded credential.
-	proof := cashu.Proof{ //nolint:exhaustruct // Only the fields exercised by the melt flow are set.
+	proof := cashu.Proof{ //nolint:exhaustruct_v5 // Only the fields exercised by the melt flow are set.
 		Id:     meltEventKeysetId,
 		Amount: meltEventAmount,
 		Secret: strings.Repeat("cd", 32),
@@ -308,7 +308,7 @@ func newMeltEventProof(t *testing.T) cashu.Proof {
 }
 
 func newMeltEventQuote(quoteId string, state cashu.ACTION_STATE) cashu.MeltRequestDB {
-	return cashu.MeltRequestDB{ //nolint:exhaustruct // Remaining fields are irrelevant to event ordering.
+	return cashu.MeltRequestDB{ //nolint:exhaustruct_v5 // Remaining fields are irrelevant to event ordering.
 		Quote:      quoteId,
 		Request:    RegtestRequest,
 		Unit:       cashu.Sat.String(),
@@ -321,11 +321,11 @@ func newMeltEventQuote(quoteId string, state cashu.ACTION_STATE) cashu.MeltReque
 }
 
 func newEventMint(db database.MintDB, backend lightning.LightningBackend, observer *Observer) *Mint {
-	keyset := cashu.BasicKeysetResponse{Id: meltEventKeysetId, Unit: cashu.Sat.String(), InputFeePpk: 0} //nolint:exhaustruct // Only the fields used for validation are set.
-	sig := &meltEventSigner{                                                                             //nolint:exhaustruct // Only the keysets are needed.
+	keyset := cashu.BasicKeysetResponse{Id: meltEventKeysetId, Unit: cashu.Sat.String(), InputFeePpk: 0} //nolint:exhaustruct_v5 // Only the fields used for validation are set.
+	sig := &meltEventSigner{                                                                             //nolint:exhaustruct_v5 // Only the keysets are needed.
 		keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{keyset}},
 	}
-	return &Mint{ //nolint:exhaustruct // Only the collaborating pieces are used.
+	return &Mint{ //nolint:exhaustruct_v5 // Only the collaborating pieces are used.
 		MintDB:           db,
 		Signer:           sig,
 		LightningBackend: backend,
@@ -334,8 +334,8 @@ func newEventMint(db database.MintDB, backend lightning.LightningBackend, observ
 }
 
 func newMeltEventSuccessBackend() meltEventBackend {
-	return meltEventBackend{ //nolint:exhaustruct // Only network and status matter for the fake wallet.
-		FakeWallet: lightning.FakeWallet{Network: chaincfg.RegressionNetParams, NodeStatus: lightning.ONLINE_STATUS}, //nolint:exhaustruct // Only network and status matter.
+	return meltEventBackend{ //nolint:exhaustruct_v5 // Only network and status matter for the fake wallet.
+		FakeWallet: lightning.FakeWallet{Network: chaincfg.RegressionNetParams, NodeStatus: lightning.ONLINE_STATUS}, //nolint:exhaustruct_v5 // Only network and status matter.
 	}
 }
 
@@ -462,8 +462,8 @@ func TestMeltEventsEmitsPendingBeforePaymentThenSpent(t *testing.T) {
 func TestMeltEventsReleasesProofsWhenPaymentConfirmedFailed(t *testing.T) {
 	f := newWatchedMelt(t, "melt-events-failed")
 
-	backend := meltEventBackend{ //nolint:exhaustruct // Only the fake wallet errors matter.
-		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct // Only the fields exercised by the failure path are set.
+	backend := meltEventBackend{ //nolint:exhaustruct_v5 // Only the fake wallet errors matter.
+		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct_v5 // Only the fields exercised by the failure path are set.
 			Network:         chaincfg.RegressionNetParams,
 			NodeStatus:      lightning.ONLINE_STATUS,
 			UnpurposeErrors: []lightning.FakeWalletError{lightning.FailPaymentFailed, lightning.FailQueryFailed},
@@ -519,8 +519,8 @@ func TestMeltEventsNoUnspentWhenCleanupCommitFails(t *testing.T) {
 	f := newWatchedMelt(t, "melt-events-cleanup-commit-fail")
 	f.db.commitErrAt = 4
 
-	backend := meltEventBackend{ //nolint:exhaustruct // Only the fake wallet errors matter.
-		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct // Only the fields exercised by the failure path are set.
+	backend := meltEventBackend{ //nolint:exhaustruct_v5 // Only the fake wallet errors matter.
+		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct_v5 // Only the fields exercised by the failure path are set.
 			Network:         chaincfg.RegressionNetParams,
 			NodeStatus:      lightning.ONLINE_STATUS,
 			UnpurposeErrors: []lightning.FakeWalletError{lightning.FailPaymentFailed, lightning.FailQueryFailed},
@@ -583,7 +583,7 @@ func TestMeltEventsNilObserverIsSafe(t *testing.T) {
 	proofY := proof.Y.ToHex()
 
 	mint := newEventMint(db, newMeltEventSuccessBackend(), nil)
-	request := cashu.PostMeltBolt11Request{Quote: quote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
+	request := cashu.PostMeltBolt11Request{Quote: quote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct_v5 // Outputs are intentionally empty.
 
 	if _, _, err := mint.bolt11Melt(context.Background(), request); err != nil {
 		t.Fatalf("bolt11Melt() error = %v", err)
@@ -612,8 +612,8 @@ func TestRefreshMeltEventsEmitsSpentAndPaidOnSettlement(t *testing.T) {
 	observer := newObserverForTest()
 	proofCh := make(chan cashu.Proof, 4)
 	meltCh := make(chan cashu.MeltRequestDB, 4)
-	observer.AddProofWatch(proof.Y.ToHex(), ProofWatchChannel{Channel: proofCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMeltWatch(quote.Quote, MeltQuoteChannel{Channel: meltCh})        //nolint:exhaustruct // Subscription ID is irrelevant.
+	observer.AddProofWatch(proof.Y.ToHex(), ProofWatchChannel{Channel: proofCh}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
+	observer.AddMeltWatch(quote.Quote, MeltQuoteChannel{Channel: meltCh})        //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
 
 	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 
@@ -657,11 +657,11 @@ func TestRefreshMeltEventsEmitsUnspentAndUnpaidOnFailure(t *testing.T) {
 	observer := newObserverForTest()
 	proofCh := make(chan cashu.Proof, 4)
 	meltCh := make(chan cashu.MeltRequestDB, 4)
-	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})   //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMeltWatch(quote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
+	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})   //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
+	observer.AddMeltWatch(quote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
 
-	backend := meltEventBackend{ //nolint:exhaustruct // Only the fake wallet errors matter.
-		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct // Only the fields exercised by the failure path are set.
+	backend := meltEventBackend{ //nolint:exhaustruct_v5 // Only the fake wallet errors matter.
+		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct_v5 // Only the fields exercised by the failure path are set.
 			Network:         chaincfg.RegressionNetParams,
 			NodeStatus:      lightning.ONLINE_STATUS,
 			UnpurposeErrors: []lightning.FakeWalletError{lightning.FailQueryFailed},

@@ -48,8 +48,8 @@ func (db *transactionCleanupDB) GetProofsFromSecretCurve(pgx.Tx, []cashu.Wrapped
 
 func TestTransactionCleanupOnEarlyReturns(t *testing.T) {
 	t.Run("paid melt quote", func(t *testing.T) {
-		db := &transactionCleanupDB{meltRequest: cashu.MeltRequestDB{Quote: "quote", State: cashu.PAID}} //nolint:exhaustruct // Only quote state matters.
-		mint := Mint{MintDB: db}                                                                         //nolint:exhaustruct // Only the database is used.
+		db := &transactionCleanupDB{meltRequest: cashu.MeltRequestDB{Quote: "quote", State: cashu.PAID}} //nolint:exhaustruct_v5 // Only quote state matters.
+		mint := Mint{MintDB: db}                                                                         //nolint:exhaustruct_v5 // Only the database is used.
 
 		_, err := CheckMeltRequest(context.Background(), &mint, "quote")
 		if err != nil {
@@ -61,10 +61,10 @@ func TestTransactionCleanupOnEarlyReturns(t *testing.T) {
 	})
 
 	t.Run("restore query error", func(t *testing.T) {
-		db := &transactionCleanupDB{restoreErr: errors.New("restore failed")} //nolint:exhaustruct // Only the injected error matters.
-		mint := Mint{MintDB: db}                                              //nolint:exhaustruct // Only the database is used.
+		db := &transactionCleanupDB{restoreErr: errors.New("restore failed")} //nolint:exhaustruct_v5 // Only the injected error matters.
+		mint := Mint{MintDB: db}                                              //nolint:exhaustruct_v5 // Only the database is used.
 
-		_, err := mint.Restore(context.Background(), cashu.PostRestoreRequest{}) //nolint:exhaustruct // Empty outputs exercise the query error path.
+		_, err := mint.Restore(context.Background(), cashu.PostRestoreRequest{}) //nolint:exhaustruct_v5 // Empty outputs exercise the query error path.
 		if err == nil {
 			t.Fatal("Restore() error = nil, want query error")
 		}
@@ -74,11 +74,11 @@ func TestTransactionCleanupOnEarlyReturns(t *testing.T) {
 	})
 
 	t.Run("used auth proof", func(t *testing.T) {
-		db := &transactionCleanupDB{proofs: cashu.Proofs{{}}}        //nolint:exhaustruct // Only proof presence matters.
-		mint := Mint{MintDB: db, Signer: transactionCleanupSigner{}} //nolint:exhaustruct // Signer methods must not be called.
+		db := &transactionCleanupDB{proofs: cashu.Proofs{{}}}        //nolint:exhaustruct_v5 // Only proof presence matters.
+		mint := Mint{MintDB: db, Signer: transactionCleanupSigner{}} //nolint:exhaustruct_v5 // Signer methods must not be called.
 		_, publicKey := btcec.PrivKeyFromBytes([]byte{1})
 
-		err := mint.VerifyAuthBlindToken(cashu.AuthProof{ //nolint:exhaustruct // Only fields required before the used-proof check matter.
+		err := mint.VerifyAuthBlindToken(cashu.AuthProof{ //nolint:exhaustruct_v5 // Only fields required before the used-proof check matter.
 			Id:     "auth",
 			Secret: "used",
 			C:      cashu.WrappedPublicKey{PublicKey: publicKey},

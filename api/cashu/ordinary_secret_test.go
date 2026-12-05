@@ -24,7 +24,7 @@ func TestVerifyProofConditionOrdinarySecretLength(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := VerifyProofCondition(Proof{Secret: tt.secret}) //nolint:exhaustruct // Only Secret is relevant to this validation test.
+			err := VerifyProofCondition(Proof{Secret: tt.secret}) //nolint:exhaustruct_v5 // Only Secret is relevant to this validation test.
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("VerifyProofCondition() error = %v, wantErr %v", err, tt.wantErr)
 			}

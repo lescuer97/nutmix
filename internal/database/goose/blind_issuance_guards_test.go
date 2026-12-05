@@ -16,7 +16,7 @@ const pendingMelt43 = `INSERT INTO melt_request (quote, expiry, fee_reserve, req
 // on connection-local temp tables or PostgreSQL's physical row order.
 func snapshot43Guards(t *testing.T, db *sql.DB, tables ...string) string {
 	t.Helper()
-	var snapshot []string
+	snapshot := make([]string, 0, len(tables))
 	for _, table := range tables {
 		var rows string
 		if err := db.QueryRow(`SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)), '[]')::text FROM ` + table + ` r`).Scan(&rows); err != nil {

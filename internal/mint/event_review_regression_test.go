@@ -35,11 +35,11 @@ type reviewSigner struct {
 }
 
 func (s reviewSigner) GetKeysets() (signer.GetKeysetsResponse, error) {
-	return signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{{Id: meltEventKeysetId, Unit: cashu.Sat.String()}}}, nil //nolint:exhaustruct // Only unit and fee identity are needed.
+	return signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{{Id: meltEventKeysetId, Unit: cashu.Sat.String()}}}, nil //nolint:exhaustruct_v5 // Only unit and fee identity are needed.
 }
 
 func (s reviewSigner) GetAuthKeys() (signer.GetKeysetsResponse, error) {
-	return signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{{Id: meltEventKeysetId, Unit: cashu.AUTH.String()}}}, nil //nolint:exhaustruct // Only unit and fee identity are needed.
+	return signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{{Id: meltEventKeysetId, Unit: cashu.AUTH.String()}}}, nil //nolint:exhaustruct_v5 // Only unit and fee identity are needed.
 }
 
 func (s reviewSigner) VerifyProofs([]cashu.Proof) error {
@@ -56,8 +56,11 @@ func (s reviewSigner) SignBlindMessages(messages []cashu.BlindedMessage) ([]cash
 	signatures := make([]cashu.BlindSignature, len(messages))
 	recovery := make([]cashu.RecoverSigDB, len(messages))
 	for i, message := range messages {
-		recovery[i] = cashu.RecoverSigDB{Id: message.Id, Amount: message.Amount, B_: message.B_, C_: message.B_}
-		signatures[i] = cashu.BlindSignature{Id: message.Id, Amount: message.Amount, C_: message.B_} //nolint:exhaustruct // Cryptographic signing is unrelated to ordering.
+		recovery[i] = cashu.RecoverSigDB{
+			Id: message.Id, Amount: message.Amount, B_: message.B_, C_: message.B_,
+			Dleq: nil, MeltQuote: "", CreatedAt: 0,
+		}
+		signatures[i] = cashu.BlindSignature{Id: message.Id, Amount: message.Amount, C_: message.B_} //nolint:exhaustruct_v5 // Cryptographic signing is unrelated to ordering.
 	}
 	return signatures, recovery, nil
 }
@@ -102,7 +105,7 @@ func TestReviewMeltSameInputRetryRejectsStaleGeneration(t *testing.T) {
 				pay: func() lightning.PaymentResponse {
 					close(entered)
 					<-release
-					return lightning.PaymentResponse{PaymentState: lightning.PENDING, PaidFee: cashu.NewAmount(cashu.Sat, 0)} //nolint:exhaustruct // Preserve the same checking ID on the delayed response.
+					return lightning.PaymentResponse{PaymentState: lightning.PENDING, PaidFee: cashu.NewAmount(cashu.Sat, 0)} //nolint:exhaustruct_v5 // Preserve the same checking ID on the delayed response.
 				},
 			}
 			observer := newObserverForTest()

@@ -18,10 +18,10 @@ const (
 )
 
 type blindReservation struct {
-	output        cashu.BlindedMessage
-	unknownAmount bool
-	createdAt     int64
 	state         reservationState
+	output        cashu.BlindedMessage
+	createdAt     int64
+	unknownAmount bool
 }
 
 func outputRefs(outputs []cashu.BlindedMessage) []string {

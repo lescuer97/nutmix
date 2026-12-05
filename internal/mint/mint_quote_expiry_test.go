@@ -42,7 +42,7 @@ func TestMintQuoteUsesInvoiceExpiry(t *testing.T) {
 				wantExpiry = invoiceTimestamp + int64(tc.invoiceTTL.Seconds())
 			}
 
-			db := &mockdb.MockDB{} //nolint:exhaustruct
+			db := &mockdb.MockDB{} //nolint:exhaustruct_v5
 			response, err := createMintQuoteWithInvoice(db, invoice)
 			if err != nil {
 				t.Fatalf("createBolt11MintQuote: %v", err)
@@ -61,7 +61,7 @@ func TestMintQuoteUsesInvoiceExpiry(t *testing.T) {
 }
 
 func TestMintQuoteRejectsInvalidInvoice(t *testing.T) {
-	db := &mockdb.MockDB{} //nolint:exhaustruct // only MintRequest is inspected
+	db := &mockdb.MockDB{} //nolint:exhaustruct_v5 // only MintRequest is inspected
 	_, err := createMintQuoteWithInvoice(db, "not a bolt11 invoice")
 	if err == nil {
 		t.Fatal("createBolt11MintQuote error = nil, want invalid invoice error")
@@ -72,11 +72,11 @@ func TestMintQuoteRejectsInvalidInvoice(t *testing.T) {
 }
 
 func createMintQuoteWithInvoice(db *mockdb.MockDB, invoice string) (cashu.PostMintQuoteBolt11Response, error) {
-	mint := Mint{ //nolint:exhaustruct // Quote creation only uses the backend and database.
+	mint := Mint{ //nolint:exhaustruct_v5 // Quote creation only uses the backend and database.
 		LightningBackend: mintQuoteExpiryBackend{LightningBackend: nil, invoice: invoice},
 		MintDB:           db,
 	}
-	request := cashu.PostMintQuoteBolt11Request{Amount: 125, Unit: cashu.Sat.String()} //nolint:exhaustruct
+	request := cashu.PostMintQuoteBolt11Request{Amount: 125, Unit: cashu.Sat.String()} //nolint:exhaustruct_v5
 	return mint.createBolt11MintQuote(context.Background(), request, cashu.Sat)
 }
 

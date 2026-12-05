@@ -466,7 +466,7 @@ func TestSaveRestoreSigsAndGet_WithoutDLEQ(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	if err := db.ReserveBlindMessages(tx, []cashu.BlindedMessage{{B_: wrappedB, Id: recoverSig.Id, Amount: recoverSig.Amount}}); err != nil {
+	if err := db.ReserveBlindMessages(tx, []cashu.BlindedMessage{{B_: wrappedB, Id: recoverSig.Id, Amount: recoverSig.Amount, Witness: ""}}); err != nil {
 		t.Fatal(err)
 	}
 	wrongAmount := recoverSig
@@ -595,8 +595,8 @@ func TestSaveRestoreSigsAndGet_MultipleSigs(t *testing.T) {
 		t.Fatalf("could not get transaction. %v", err)
 	}
 	if err := db.ReserveBlindMessages(tx, []cashu.BlindedMessage{
-		{B_: sig1.B_, Id: sig1.Id, Amount: sig1.Amount},
-		{B_: sig2.B_, Id: sig2.Id, Amount: sig2.Amount},
+		{B_: sig1.B_, Id: sig1.Id, Amount: sig1.Amount, Witness: ""},
+		{B_: sig2.B_, Id: sig2.Id, Amount: sig2.Amount, Witness: ""},
 	}); err != nil {
 		t.Fatalf("db.ReserveBlindMessages failed: %v", err)
 	}
@@ -667,10 +667,14 @@ func TestSaveRestoreSigsAndGet_MultipleSigs(t *testing.T) {
 
 func TestSaveMeltChangeAndGetByQuote(t *testing.T) {
 	db, _ := setupTestDB(t)
-	quote := cashu.MeltRequestDB{Quote: "change-quote", Request: "lnbc-change", Unit: cashu.Sat.String(), State: cashu.PENDING}
+	quote := cashu.MeltRequestDB{
+		Quote: "change-quote", Request: "lnbc-change", Unit: cashu.Sat.String(), State: cashu.PENDING,
+		PaymentPreimage: "", CheckingId: "", Change: nil, Expiry: 0, SeenAt: 0,
+		Amount: 0, AmountMsat: 0, FeeReserve: 0, FeePaid: 0, Melted: false, Mpp: false,
+	}
 	outputs := []cashu.BlindedMessage{
-		{B_: mustWrappedPubkey(t, "03d56ce4e446a85bbdaa547b4ec2b073d40ff802831352b8272b7dd7a4de5a7cac"), Id: "keyset1"},
-		{B_: mustWrappedPubkey(t, "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"), Id: "keyset2"},
+		{B_: mustWrappedPubkey(t, "03d56ce4e446a85bbdaa547b4ec2b073d40ff802831352b8272b7dd7a4de5a7cac"), Id: "keyset1", Amount: 0, Witness: ""},
+		{B_: mustWrappedPubkey(t, "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"), Id: "keyset2", Amount: 0, Witness: ""},
 	}
 	commitTestTx(t, db, func(tx pgx.Tx) error {
 		if err := db.SaveMeltRequest(tx, quote); err != nil {

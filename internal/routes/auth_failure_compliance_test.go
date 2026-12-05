@@ -1,4 +1,4 @@
-//nolint:exhaustruct // Test fixtures intentionally initialize only fields used by these routes.
+//nolint:exhaustruct_v5 // Test fixtures intentionally initialize only fields used by these routes.
 package routes
 
 import (

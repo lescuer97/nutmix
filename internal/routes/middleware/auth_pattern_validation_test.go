@@ -35,7 +35,7 @@ func TestAuthMiddlewareEnforcesCanonicalPatternsWithoutMethodRestriction(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
-			config := utils.Config{MINT_REQUIRE_AUTH: !tc.disabled} //nolint:exhaustruct // auth middleware only needs auth settings
+			config := utils.Config{MINT_REQUIRE_AUTH: !tc.disabled} //nolint:exhaustruct_v5 // auth middleware only needs auth settings
 			patterns := tc.patterns
 			if patterns == nil {
 				patterns = []string{tc.pattern}
@@ -45,7 +45,7 @@ func TestAuthMiddlewareEnforcesCanonicalPatternsWithoutMethodRestriction(t *test
 			} else {
 				config.MINT_AUTH_BLIND_AUTH_URLS = patterns
 			}
-			m := &mint.Mint{Config: config} //nolint:exhaustruct // handlers only access config before rejecting missing auth
+			m := &mint.Mint{Config: config} //nolint:exhaustruct_v5 // handlers only access config before rejecting missing auth
 			r := gin.New()
 			if tc.clear {
 				r.Use(ClearAuthMiddleware(m))

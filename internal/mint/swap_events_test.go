@@ -41,7 +41,7 @@ type swapEventDB struct { //nolint:govet // Test double field order is not perfo
 }
 
 func newSwapEventDB() *swapEventDB {
-	return &swapEventDB{ //nolint:exhaustruct // Only the maps need initialising.
+	return &swapEventDB{ //nolint:exhaustruct_v5 // Only the maps need initialising.
 		reserved:  make(map[string]bool),
 		committed: make(map[string]cashu.ProofState),
 		deleted:   make(map[string]bool),
@@ -65,7 +65,7 @@ func (tx *swapEventTx) Rollback(ctx context.Context) error {
 
 func (db *swapEventDB) GetTx(context.Context) (pgx.Tx, error) {
 	db.staged = nil
-	return &swapEventTx{db: db}, nil //nolint:exhaustruct // Only the routing database matters.
+	return &swapEventTx{db: db}, nil //nolint:exhaustruct_v5 // Only the routing database matters.
 }
 
 func (db *swapEventDB) Commit(context.Context, pgx.Tx) error {
@@ -130,14 +130,14 @@ func (db *swapEventDB) ReserveBlindMessages(_ pgx.Tx, outputs []cashu.BlindedMes
 		if db.reserved[key] {
 			return cashu.ErrBlindMessageAlreadySigned
 		}
-		db.staged = append(db.staged, swapEventOp{kind: "reserve", keys: []string{key}})
+		db.staged = append(db.staged, swapEventOp{kind: "reserve", keys: []string{key}, state: ""})
 	}
 	return nil
 }
 
 func (db *swapEventDB) ReleaseBlindMessages(_ pgx.Tx, outputs []cashu.BlindedMessage) error {
 	for _, output := range outputs {
-		db.staged = append(db.staged, swapEventOp{kind: "release", keys: []string{output.B_.ToHex()}})
+		db.staged = append(db.staged, swapEventOp{kind: "release", keys: []string{output.B_.ToHex()}, state: ""})
 	}
 	return nil
 }
@@ -159,7 +159,7 @@ func (db *swapEventDB) SaveRestoreSigs(pgx.Tx, []cashu.RecoverSigDB) error {
 }
 
 func (db *swapEventDB) DeleteProofs(_ pgx.Tx, proofs cashu.Proofs) error {
-	db.staged = append(db.staged, swapEventOp{kind: "delete", keys: proofStateKeys(proofs)}) //nolint:exhaustruct // Deletes carry no state.
+	db.staged = append(db.staged, swapEventOp{kind: "delete", keys: proofStateKeys(proofs)}) //nolint:exhaustruct_v5 // Deletes carry no state.
 	return nil
 }
 
@@ -189,7 +189,7 @@ func (s *swapEventSigner) SignBlindMessages(messages []cashu.BlindedMessage) ([]
 	}
 	signatures := make([]cashu.BlindSignature, len(messages))
 	for i, message := range messages {
-		signatures[i] = cashu.BlindSignature{Id: message.Id, Amount: message.Amount} //nolint:exhaustruct // Only identity fields matter.
+		signatures[i] = cashu.BlindSignature{Id: message.Id, Amount: message.Amount} //nolint:exhaustruct_v5 // Only identity fields matter.
 	}
 	return signatures, nil, nil
 }
@@ -218,7 +218,7 @@ func newSwapEventRequest(t *testing.T) (cashu.PostSwapRequest, cashu.Proof) {
 	// A plain (non P2PK/HTLC) secret: 64 hex characters, valid UTF-8 and well
 	// under the 512 byte limit. Built at runtime so it is not mistaken for a
 	// hardcoded credential.
-	proof := cashu.Proof{ //nolint:exhaustruct // Only the fields exercised by ExecuteSwap are set.
+	proof := cashu.Proof{ //nolint:exhaustruct_v5 // Only the fields exercised by ExecuteSwap are set.
 		Id:     swapEventKeysetId,
 		Amount: 8,
 		Secret: strings.Repeat("ab", 32),
@@ -233,7 +233,7 @@ func newSwapEventRequest(t *testing.T) (cashu.PostSwapRequest, cashu.Proof) {
 	request := cashu.PostSwapRequest{
 		Inputs: cashu.Proofs{proof},
 		Outputs: cashu.BlindedMessages{
-			{Id: swapEventKeysetId, Amount: 8, B_: cashu.WrappedPublicKey{PublicKey: bPriv.PubKey()}, Witness: ""}, //nolint:exhaustruct // Only the fields exercised by ExecuteSwap are set.
+			{Id: swapEventKeysetId, Amount: 8, B_: cashu.WrappedPublicKey{PublicKey: bPriv.PubKey()}, Witness: ""}, //nolint:exhaustruct_v5 // Only the fields exercised by ExecuteSwap are set.
 		},
 	}
 	return request, hashedProof
@@ -247,14 +247,14 @@ func runSwapEvents(t *testing.T, db *swapEventDB, signErr error) swapEventRun {
 
 	observer := newObserverForTest()
 	events := make(chan cashu.Proof, 3)
-	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: events}) //nolint:exhaustruct // Subscription ID is irrelevant.
+	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: events}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
 
-	sig := &swapEventSigner{ //nolint:exhaustruct // Only the fields exercised by ExecuteSwap are set.
-		keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{{Id: swapEventKeysetId, Unit: cashu.Sat.String(), InputFeePpk: 0}}}, //nolint:exhaustruct // Only the fields used for validation are set.
+	sig := &swapEventSigner{ //nolint:exhaustruct_v5 // Only the fields exercised by ExecuteSwap are set.
+		keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{{Id: swapEventKeysetId, Unit: cashu.Sat.String(), InputFeePpk: 0}}}, //nolint:exhaustruct_v5 // Only the fields used for validation are set.
 		signErr: signErr,
 	}
 
-	run := swapEventRun{events: events, proofY: proofY} //nolint:exhaustruct // Remaining fields are filled during the run.
+	run := swapEventRun{events: events, proofY: proofY} //nolint:exhaustruct_v5 // Remaining fields are filled during the run.
 	sig.signHook = func() {
 		select {
 		case event := <-events:
@@ -266,7 +266,7 @@ func runSwapEvents(t *testing.T, db *swapEventDB, signErr error) swapEventRun {
 		}
 	}
 
-	mint := Mint{MintDB: db, Signer: sig, Observer: &observer} //nolint:exhaustruct // Only the collaborating pieces are used.
+	mint := Mint{MintDB: db, Signer: sig, Observer: &observer} //nolint:exhaustruct_v5 // Only the collaborating pieces are used.
 	_, run.err = mint.ExecuteSwap(context.Background(), request)
 	return run
 }
@@ -451,10 +451,10 @@ func TestExecuteSwapNilObserverIsSafe(t *testing.T) {
 	db := newSwapEventDB()
 	request, _ := newSwapEventRequest(t)
 
-	sig := &swapEventSigner{ //nolint:exhaustruct // Only the fields exercised by ExecuteSwap are set.
-		keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{{Id: swapEventKeysetId, Unit: cashu.Sat.String(), InputFeePpk: 0}}}, //nolint:exhaustruct // Only the fields used for validation are set.
+	sig := &swapEventSigner{ //nolint:exhaustruct_v5 // Only the fields exercised by ExecuteSwap are set.
+		keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{{Id: swapEventKeysetId, Unit: cashu.Sat.String(), InputFeePpk: 0}}}, //nolint:exhaustruct_v5 // Only the fields used for validation are set.
 	}
-	mint := Mint{MintDB: db, Signer: sig, Observer: nil} //nolint:exhaustruct // Observer intentionally nil.
+	mint := Mint{MintDB: db, Signer: sig, Observer: nil} //nolint:exhaustruct_v5 // Observer intentionally nil.
 
 	if _, err := mint.ExecuteSwap(context.Background(), request); err != nil {
 		t.Fatalf("ExecuteSwap() error = %v", err)

@@ -19,24 +19,23 @@ var ErrDB = errors.New("ERROR DATABASE")
 var DATABASE_URL_ENV = "DATABASE_URL"
 
 type MockDB struct {
-	GetConfigErr                     error
 	GetSeedsByUnitErr                error
 	UpdateNostrNotificationConfigErr error
+	GetConfigErr                     error
+	meltOutputRefs                   map[string][]string
 	NostrNotificationConfig          *utils.NostrNotificationConfig
 	LastLightningSearch              *string
-	outputsMu                        sync.Mutex
 	blindMessages                    map[string]blindReservation
 	mintOutputRefs                   map[string][]string
-	meltOutputRefs                   map[string][]string
-	Proofs                           []cashu.Proof
+	NostrAuth                        []database.NostrLoginAuth
+	MintRequest                      []cashu.MintRequestDB
 	Stats                            []database.StatsSnapshot
 	RecoverSigDB                     []cashu.RecoverSigDB
-	NostrAuth                        []database.NostrLoginAuth
+	Proofs                           []cashu.Proof
 	LiquiditySwap                    []utils.LiquiditySwap
 	MeltRequest                      []cashu.MeltRequestDB
 	Seeds                            []cashu.Seed
 	AuthUser                         []database.AuthUser
-	MintRequest                      []cashu.MintRequestDB
 	Config                           utils.Config
 	LastStatsSince                   int64
 	LastMintSince                    int64
@@ -44,6 +43,7 @@ type MockDB struct {
 	ReturnError                      int64
 	LastSearchSince                  int64
 	LastSearchLimit                  int
+	outputsMu                        sync.Mutex
 }
 
 func databaseError(err error) error {

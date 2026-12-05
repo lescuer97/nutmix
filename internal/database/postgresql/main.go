@@ -492,7 +492,6 @@ func (pql Postgresql) GetRestoreSigsFromBlindedMessages(tx pgx.Tx, B_ []cashu.Wr
 }
 
 func (pql Postgresql) SaveRestoreSigs(tx pgx.Tx, recover_sigs []cashu.RecoverSigDB) error {
-
 	for _, sig := range recover_sigs {
 		var dleq_e_bytes, dleq_s_bytes []byte
 		if sig.Dleq != nil {

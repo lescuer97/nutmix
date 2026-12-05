@@ -100,18 +100,18 @@ const (
 
 type BlindedMessageDb struct {
 	B_         cashu.WrappedPublicKey `db:"B_"`
-	Id         string                 `db:"id"`
 	Amount     *uint64                `db:"amount"`
 	Witness    *string                `db:"witness"`
-	CreatedAt  uint64                 `db:"created_at"`
+	Id         string                 `db:"id"`
 	State      BlindIssuanceState     `db:"state"`
 	BlindSigID []byte                 `db:"blind_sig_id"`
+	CreatedAt  uint64                 `db:"created_at"`
 }
 
 type BlindedSigDb struct {
+	State BlindIssuanceState `db:"state"`
 	cashu.BlindSignature
-	CreatedAt uint64             `db:"created_at"`
-	State     BlindIssuanceState `db:"state"`
+	CreatedAt uint64 `db:"created_at"`
 }
 
 type MintDB interface {
