@@ -91,6 +91,62 @@ func TestExecuteSwapDoesNotRequireLightningBackend(t *testing.T) {
 	}
 }
 
+func TestExecuteSwapRejectsMixedInputsWithoutReservingFreshProof(t *testing.T) {
+	ctx := context.Background()
+	mint := SetupMintWithLightningMockPostgres(t)
+	keys, err := mint.Signer.GetActiveKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		state   cashu.ProofState
+		wantErr error
+	}{
+		{cashu.PROOF_PENDING, cashu.ErrProofPending},
+		{cashu.PROOF_SPENT, cashu.ErrProofSpent},
+	} {
+		t.Run(string(tc.state), func(t *testing.T) {
+			original := cashu.PostSwapRequest{
+				Inputs: createSpendableProofs(t, mint, keys), Outputs: createMintTestBlindedMessages(t, 4, keys),
+			}
+			// Stop at the committed reservation for PENDING; finish the swap for SPENT.
+			if tc.state == cashu.PROOF_PENDING {
+				if _, err := mint.reserveSwapInputs(ctx, original); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := mint.ExecuteSwap(ctx, original); err != nil {
+				t.Fatal(err)
+			}
+
+			fresh := createSpendableProofs(t, mint, keys)
+			mixed := cashu.PostSwapRequest{
+				Inputs: append(cashu.Proofs{fresh[0]}, original.Inputs[0]), Outputs: createMintTestBlindedMessages(t, 8, keys),
+			}
+			if _, err := mint.ExecuteSwap(ctx, mixed); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("swap with %s input: got %v, want %v", tc.state, err, tc.wantErr)
+			}
+			ys, err := internalProofYs(mixed.Inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			states, err := CheckProofState(ctx, mint, ys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(states) != 2 || states[0].State != cashu.PROOF_UNSPENT || states[1].State != tc.state {
+				t.Fatalf("proof states after rejection: got %+v, want [UNSPENT %s]", states, tc.state)
+			}
+
+			// Reuse the fresh input and the exact outputs from the rejected batch.
+			mixed.Inputs[1] = createSpendableProofs(t, mint, keys)[0]
+			if _, err := mint.ExecuteSwap(ctx, mixed); err != nil {
+				t.Fatalf("valid swap after rejected batch: %v", err)
+			}
+		})
+	}
+}
+
 func TestExecuteSwapRemovesPendingProofsWhenSaveRestoreSigsFails(t *testing.T) {
 	runSwapCleanupFailureTest(t, "SaveRestoreSigs", func(mint *Mint) {
 		mint.MintDB = swapFailingDB{MintDB: mint.MintDB, saveRestoreSigsErr: errors.New("save restore sigs failed"), setProofsStateErr: nil}
