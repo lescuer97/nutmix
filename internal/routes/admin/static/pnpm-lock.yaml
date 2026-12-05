@@ -11,9 +11,6 @@ importers:
       chart.js:
         specifier: ^4.6.2
         version: 4.6.2
-      htmx-ext-preload:
-        specifier: ^2.1.2
-        version: 2.1.2
       htmx-ext-remove-me:
         specifier: ^2.0.2
         version: 2.0.2
@@ -195,9 +192,6 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
-  htmx-ext-preload@2.1.2:
-    resolution: {integrity: sha512-foD06XAITUUQApCUQnPexyJ6B7+4vFGMQ+t42unTVTGRu/CYHdAAt6oHg7eekPHT7NRnbM5hjnGVKtClryPabg==}
-
   htmx-ext-remove-me@2.0.2:
     resolution: {integrity: sha512-ljtDmi6PBNMD12PO4N4p1ecfg9Xv7ZEOEjKxhq7bqLWQ2PaPPdhrf++DGc8Yag+2sf0Ii1ul2OG7LoLMFuq1fg==}
 
@@ -318,10 +312,6 @@ snapshots:
       '@esbuild/win32-arm64': 0.28.2
       '@esbuild/win32-ia32': 0.28.2
       '@esbuild/win32-x64': 0.28.2
-
-  htmx-ext-preload@2.1.2:
-    dependencies:
-      htmx.org: 2.0.11
 
   htmx-ext-remove-me@2.0.2:
     dependencies:

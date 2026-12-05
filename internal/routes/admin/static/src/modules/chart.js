@@ -71,21 +71,16 @@ function timeAxis(points) {
   };
 }
 
-// Store chart instances
- const chartInstances = {
-  proofs: null,
-  blindSigs: null,
-  ln: null
+const chartConfigs = {
+  proofsChart: data => createChartConfig(data, 'Proof Count'),
+  blindSigsChart: data => createChartConfig(data, 'Signature Count'),
+  lnChart: createLnChartConfig,
 };
+const chartSelector = Object.keys(chartConfigs).map(id => 'canvas#' + id).join(', ');
+const chartInstances = new WeakMap();
 
-// Helper to read chart data from a canvas data attribute first, then fallback
-// to a paired script tag (legacy). Returns { canvas, data }.
- function getChartContext({ canvasId, dataElementId }) {
-  const canvas = document.getElementById(canvasId);
-  if (!canvas) {
-    return { canvas: null, data: null };
-  }
-
+function getChartData(canvas) {
+  const canvasId = canvas.id;
   let data = null;
 
   const attrData = canvas.getAttribute('data-chart');
@@ -97,8 +92,8 @@ function timeAxis(points) {
     }
   }
 
-  if (!data && dataElementId) {
-    const dataElement = document.getElementById(dataElementId);
+  if (!data) {
+    const dataElement = document.getElementById(canvasId + 'Data');
     if (dataElement) {
       try {
         data = JSON.parse(dataElement.textContent);
@@ -108,7 +103,7 @@ function timeAxis(points) {
     }
   }
 
-  return { canvas, data };
+  return data;
 }
 
 /**
@@ -262,50 +257,6 @@ function timeAxis(points) {
 }
 
 /**
- * Initialize a chart
- * @param {HTMLCanvasElement} canvas - The canvas element to render the chart
- * @param {Array} data - Array of {timestamp, totalAmount, count} objects
- * @param {string} countLabel - Label for the count axis
- */
- function initChart(canvas, data, countLabel) {
-  if (!canvas || !Array.isArray(data)) {
-    console.warn('Chart initialization skipped: missing canvas or data');
-    return null;
-  }
-
-  const config = createChartConfig(data, countLabel);
-  const chart = new Chart(canvas, config);
-  return chart;
-}
-
-
-
-
-/**
- * Initialize or reinitialize the blind sigs chart from the current DOM
- */
- function initializeBlindSigsChartFromDOM() {
-  const { canvas, data } = getChartContext({
-    canvasId: 'blindSigsChart',
-    dataElementId: 'blindSigsChartData'
-  });
-
-  if (!canvas || !data) {
-    return;
-  }
-
-  if (chartInstances.blindSigs) {
-    chartInstances.blindSigs.destroy();
-    chartInstances.blindSigs = null;
-  }
-
-  chartInstances.blindSigs = initChart(canvas, data, 'Signature Count');
-  if (chartInstances.blindSigs) {
-    console.log('Blind sigs chart initialized with', data.length, 'data points');
-  }
-}
-
-/**
  * Create chart configuration for mint/melt (LN) chart
  * @param {Array} data - Array of {timestamp, mintAmount, meltAmount, mintCount, meltCount} objects
  */
@@ -422,98 +373,27 @@ function createLnChartConfig(data) {
   };
 }
 
-/**
- * Initialize or reinitialize the LN (mint/melt) chart from the current DOM
- */
- function initializeLnChartFromDOM() {
-  const { canvas, data } = getChartContext({
-    canvasId: 'lnChart',
-    dataElementId: 'lnChartData'
-  });
-
-  if (!canvas || !data) {
-    return;
-  }
-
-  if (chartInstances.ln) {
-    chartInstances.ln.destroy();
-    chartInstances.ln = null;
-  }
-
-  const config = createLnChartConfig(data);
-  chartInstances.ln = new Chart(canvas, config);
+function initializeChart(canvas) {
+  if (chartInstances.has(canvas)) return;
+  const data = getChartData(canvas);
+  if (!Array.isArray(data)) return;
+  chartInstances.set(canvas, new Chart(canvas, chartConfigs[canvas.id](data)));
 }
 
-/**
- * Initialize or reinitialize the proofs chart from the current DOM
- */
- function initializeProofsChartFromDOM() {
-  const { canvas, data } = getChartContext({
-    canvasId: 'proofsChart',
-    dataElementId: 'proofsChartData'
-  });
-
-  if (!canvas || !data) {
-    return;
-  }
-
-  if (chartInstances.proofs) {
-    chartInstances.proofs.destroy();
-    chartInstances.proofs = null;
-  }
-
-  chartInstances.proofs = initChart(canvas, data, 'Proof Count');
-  if (chartInstances.proofs) {
-  }
+function initializeCharts(root) {
+  if (root.matches?.(chartSelector)) initializeChart(root);
+  root.querySelectorAll(chartSelector).forEach(initializeChart);
 }
 
-/**
- * Set up HTMX event listener to reinitialize charts after content swap
- */
-function setupHtmxListener() {
-  // Listen for HTMX afterSwap event
-  document.body.addEventListener('htmx:afterSwap', (event) => {
-    const targetId = event.detail.target?.id;
-    
-    // Proofs chart updates
-    if (targetId === 'chart-wrapper' || 
-        targetId === 'proofs-chart-placeholder' ||
-        targetId === 'proofs-chart-card') {
-      setTimeout(initializeProofsChartFromDOM, 50);
-    }
-    
-    // Blind sigs chart updates
-    if (targetId === 'blindsigs-chart-wrapper' || 
-        targetId === 'blindsigs-chart-placeholder' ||
-        targetId === 'blindsigs-chart-card') {
-      setTimeout(initializeBlindSigsChartFromDOM, 50);
-    }
-    
-    // LN chart updates
-    if (targetId === 'ln-chart-wrapper' || 
-        targetId === 'ln-chart-placeholder' ||
-        targetId === 'ln-chart-card') {
-      setTimeout(initializeLnChartFromDOM, 50);
-    }
-  });
+document.addEventListener('htmx:load', event => initializeCharts(event.detail.elt));
+document.addEventListener('htmx:beforeCleanupElement', event => {
+  const canvas = event.detail.elt;
+  chartInstances.get(canvas)?.destroy();
+  chartInstances.delete(canvas);
+});
 
-  // // Also listen for htmx:afterSettle for initial HTMX loads
-  document.body.addEventListener('htmx:afterSettle', (event) => {
-    const targetId = event.detail.target?.id;
-    
-    if (targetId === 'proofs-chart-placeholder') {
-      setTimeout(initializeProofsChartFromDOM, 50);
-    }
-    
-    if (targetId === 'blindsigs-chart-placeholder') {
-      setTimeout(initializeBlindSigsChartFromDOM, 50);
-    }
-    
-    if (targetId === 'ln-chart-placeholder') {
-      setTimeout(initializeLnChartFromDOM, 50);
-    }
-  });
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => initializeCharts(document), { once: true });
+} else {
+  initializeCharts(document);
 }
-
-
-setupHtmxListener();

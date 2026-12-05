@@ -17,7 +17,6 @@
   },
   "dependencies": {
     "chart.js": "^4.6.2",
-    "htmx-ext-preload": "^2.1.2",
     "htmx-ext-remove-me": "^2.0.2",
     "htmx.org": "^2.0.11"
   },

@@ -1,6 +1,6 @@
 // Core HTMX initialization
 import htmx from 'htmx.org';
-import 'htmx-ext-preload';
+
 import 'htmx-ext-remove-me';
 
 /**
