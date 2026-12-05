@@ -502,15 +502,16 @@ func (pql Postgresql) SaveRestoreSigs(tx pgx.Tx, recover_sigs []cashu.RecoverSig
 			dleq_s_bytes = dleq_s[:]
 		}
 		tag, err := tx.Exec(context.Background(), `WITH signed AS (
-			UPDATE blind_messages SET state = 'SIGNED', blind_sig_id = $1
-			WHERE "B_" = $2 AND id = $3 AND state = 'PENDING' RETURNING id
+			UPDATE blind_messages SET state = 'SIGNED', blind_sig_id = $1, amount = $4
+			WHERE "B_" = $2 AND id = $3 AND state = 'PENDING'
+			AND (amount IS NULL OR amount = $4) RETURNING id
 		) INSERT INTO blind_signatures ("C_", id, amount, created_at, dleq_e, dleq_s, state)
 		SELECT $1, id, $4, $5, $6, $7, 'SIGNED' FROM signed`, sig.C_, sig.B_, sig.Id, sig.Amount, sig.CreatedAt, dleq_e_bytes, dleq_s_bytes)
 		if err != nil {
 			return databaseError(fmt.Errorf("save restore signature: %w", err))
 		}
 		if tag.RowsAffected() != 1 {
-			return databaseError(fmt.Errorf("no pending reservation for %s in keyset %s", sig.B_, sig.Id))
+			return databaseError(fmt.Errorf("no matching pending reservation for %s in keyset %s with amount %d", sig.B_, sig.Id, sig.Amount))
 		}
 	}
 	return nil

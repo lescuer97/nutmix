@@ -465,6 +465,14 @@ func TestSaveRestoreSigsAndGet_WithoutDLEQ(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
+	if err := db.ReserveBlindMessages(tx, []cashu.BlindedMessage{{B_: wrappedB, Id: recoverSig.Id, Amount: recoverSig.Amount}}); err != nil {
+		t.Fatal(err)
+	}
+	wrongAmount := recoverSig
+	wrongAmount.Amount++
+	if err := db.SaveRestoreSigs(tx, []cashu.RecoverSigDB{wrongAmount}); err == nil {
+		t.Fatal("signed a reservation with a different denomination")
+	}
 	err = db.SaveRestoreSigs(tx, []cashu.RecoverSigDB{recoverSig})
 	if err != nil {
 		t.Fatalf("db.SaveRestoreSigs failed: %v", err)

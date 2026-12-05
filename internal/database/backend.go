@@ -99,10 +99,13 @@ const (
 )
 
 type BlindedMessageDb struct {
-	cashu.BlindedMessage
-	CreatedAt  uint64             `db:"created_at"`
-	State      BlindIssuanceState `db:"state"`
-	BlindSigID []byte             `db:"blind_sig_id"`
+	B_         cashu.WrappedPublicKey `db:"B_"`
+	Id         string                 `db:"id"`
+	Amount     *uint64                `db:"amount"`
+	Witness    *string                `db:"witness"`
+	CreatedAt  uint64                 `db:"created_at"`
+	State      BlindIssuanceState     `db:"state"`
+	BlindSigID []byte                 `db:"blind_sig_id"`
 }
 
 type BlindedSigDb struct {

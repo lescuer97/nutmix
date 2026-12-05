@@ -10,10 +10,18 @@ import (
 )
 
 func (pql Postgresql) ReserveBlindMessages(tx pgx.Tx, outputs []cashu.BlindedMessage) error {
+	return reserveBlindMessages(tx, outputs, false)
+}
+
+func reserveBlindMessages(tx pgx.Tx, outputs []cashu.BlindedMessage, meltBlanks bool) error {
 	now := time.Now().Unix()
 	for _, o := range outputs {
+		var amount *uint64
+		if !meltBlanks {
+			amount = &o.Amount
+		}
 		tag, err := tx.Exec(context.Background(), `INSERT INTO blind_messages ("B_", id, amount, witness, created_at, state)
-			VALUES ($1, $2, $3, NULLIF($4, ''), $5, 'PENDING') ON CONFLICT ("B_") DO NOTHING`, o.B_, o.Id, o.Amount, o.Witness, now)
+			VALUES ($1, $2, $3, NULLIF($4, ''), $5, 'PENDING') ON CONFLICT ("B_") DO NOTHING`, o.B_, o.Id, amount, o.Witness, now)
 		if err != nil {
 			return databaseError(fmt.Errorf("reserve blind message: %w", err))
 		}
@@ -60,7 +68,7 @@ func (pql Postgresql) SaveMintOutputRefs(tx pgx.Tx, quote string, outputs []cash
 }
 
 func (pql Postgresql) SaveMeltChange(tx pgx.Tx, change []cashu.BlindedMessage, quote string) error {
-	if err := pql.ReserveBlindMessages(tx, change); err != nil {
+	if err := reserveBlindMessages(tx, change, true); err != nil {
 		return err
 	}
 	return saveOutputRefs(tx, `UPDATE melt_request SET output_b_refs = $2 WHERE quote = $1 AND (output_b_refs IS NULL OR output_b_refs = $2)`, quote, change)

@@ -304,13 +304,19 @@ func (m *MockDB) SaveRestoreSigs(tx pgx.Tx, recover_sigs []cashu.RecoverSigDB) e
 		if r.state != pending || r.output.Id != sig.Id || signed[b] {
 			return databaseError(fmt.Errorf("no pending reservation for %s in keyset %s", b, sig.Id))
 		}
+		if !r.unknownAmount && r.output.Amount != sig.Amount {
+			return databaseError(fmt.Errorf("reservation amount mismatch for %s", b))
+		}
 		if signatures[c] {
 			return databaseError(fmt.Errorf("duplicate blind signature %s", c))
 		}
 		signed[b], signatures[c] = true, true
 	}
-	for key := range signed {
+	for _, sig := range recover_sigs {
+		key := sig.B_.ToHex()
 		r := m.blindMessages[key]
+		r.output.Amount = sig.Amount
+		r.unknownAmount = false
 		r.state = reservationSigned
 		m.blindMessages[key] = r
 	}

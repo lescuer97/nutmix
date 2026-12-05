@@ -8,7 +8,8 @@ CREATE TYPE blind_issuance_state AS ENUM ('PENDING', 'SIGNED', 'UNUSED');
 CREATE TABLE blind_signatures (
     "C_" bytea PRIMARY KEY,
     id text NOT NULL,
-    amount bigint,
+    amount bigint NOT NULL,
+    UNIQUE ("C_", amount),
     dleq_e bytea,
     dleq_s bytea,
     created_at bigint NOT NULL,
@@ -24,7 +25,8 @@ CREATE TABLE blind_messages (
     state blind_issuance_state NOT NULL,
     blind_sig_id bytea UNIQUE,
     CHECK ((state = 'SIGNED') = (blind_sig_id IS NOT NULL)),
-    FOREIGN KEY (blind_sig_id) REFERENCES blind_signatures ("C_")
+    CHECK (blind_sig_id IS NULL OR amount IS NOT NULL),
+        FOREIGN KEY (blind_sig_id, amount) REFERENCES blind_signatures ("C_", amount)
 );
 
 -- +goose StatementBegin
@@ -42,7 +44,12 @@ ALTER TABLE melt_request ADD output_b_refs text[] CHECK (valid_output_b_refs(out
 DO $$
 DECLARE
     bad_quote text;
+    unknown_b text;
 BEGIN
+    SELECT encode("B_", 'hex') INTO unknown_b FROM recovery_signature WHERE amount IS NULL LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'Unknown amount for legacy recovery signature B_=%', unknown_b;
+    END IF;
     SELECT c.quote INTO bad_quote FROM melt_change_message c
     LEFT JOIN melt_request q USING (quote) WHERE q.state IS DISTINCT FROM 'PENDING' LIMIT 1;
     IF FOUND THEN
@@ -56,14 +63,14 @@ END;
 $$;
 -- +goose StatementEnd
 
--- Preserve nullable historical amounts and DLEQ bytes verbatim. PK/unique
+-- Preserve historical denominations and DLEQ bytes verbatim. PK/unique
 -- violations (including a pending B_ already signed) must abort, not merge.
 INSERT INTO blind_signatures ("C_", id, amount, dleq_e, dleq_s, created_at, state)
 SELECT "C_", id, amount, dleq_e, dleq_s, created_at, 'SIGNED' FROM recovery_signature;
 INSERT INTO blind_messages ("B_", id, amount, created_at, state, blind_sig_id)
 SELECT "B_", id, amount, created_at, 'SIGNED', "C_" FROM recovery_signature;
 INSERT INTO blind_messages ("B_", id, amount, created_at, state)
-SELECT "B_", id, 0, created_at, 'PENDING' FROM melt_change_message;
+SELECT "B_", id, NULL, created_at, 'PENDING' FROM melt_change_message;
 UPDATE melt_request q SET output_b_refs = ARRAY[encode(c."B_", 'hex')]
 FROM melt_change_message c WHERE q.quote = c.quote;
 -- Legacy recovery signatures carry no quote association. Leave unknown refs NULL.
@@ -113,7 +120,7 @@ BEGIN
         RAISE EXCEPTION 'Pending output has no unique legacy melt quote';
     END IF;
     IF EXISTS (SELECT FROM blind_messages WHERE witness IS NOT NULL OR state = 'UNUSED'
-               OR (state = 'PENDING' AND amount IS DISTINCT FROM 0)) THEN
+               OR (state = 'PENDING' AND amount IS NOT NULL)) THEN
         RAISE EXCEPTION 'Legacy schema cannot preserve message witness, unused state or nonblank pending amount';
     END IF;
     IF EXISTS (SELECT FROM blind_signatures s LEFT JOIN blind_messages m ON m.blind_sig_id = s."C_"

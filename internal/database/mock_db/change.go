@@ -18,9 +18,10 @@ const (
 )
 
 type blindReservation struct {
-	output    cashu.BlindedMessage
-	createdAt int64
-	state     reservationState
+	output        cashu.BlindedMessage
+	unknownAmount bool
+	createdAt     int64
+	state         reservationState
 }
 
 func outputRefs(outputs []cashu.BlindedMessage) []string {
@@ -34,10 +35,10 @@ func outputRefs(outputs []cashu.BlindedMessage) []string {
 func (m *MockDB) ReserveBlindMessages(tx pgx.Tx, outputs []cashu.BlindedMessage) error {
 	m.outputsMu.Lock()
 	defer m.outputsMu.Unlock()
-	return m.reserveBlindMessages(outputs, outputRefs(outputs))
+	return m.reserveBlindMessages(outputs, outputRefs(outputs), false)
 }
 
-func (m *MockDB) reserveBlindMessages(outputs []cashu.BlindedMessage, refs []string) error {
+func (m *MockDB) reserveBlindMessages(outputs []cashu.BlindedMessage, refs []string, meltBlanks bool) error {
 	seen := make(map[string]bool, len(outputs))
 	// Recovery records can also be preloaded directly into the mock.
 	for _, sig := range m.RecoverSigDB {
@@ -54,7 +55,7 @@ func (m *MockDB) reserveBlindMessages(outputs []cashu.BlindedMessage, refs []str
 	}
 	now := time.Now().Unix()
 	for i, key := range refs {
-		m.blindMessages[key] = blindReservation{output: outputs[i], createdAt: now, state: pending}
+		m.blindMessages[key] = blindReservation{output: outputs[i], unknownAmount: meltBlanks, createdAt: now, state: pending}
 	}
 	return nil
 }
@@ -108,7 +109,7 @@ func (m *MockDB) SaveMeltChange(tx pgx.Tx, change []cashu.BlindedMessage, quote 
 	if err := validateRefs(m.meltOutputRefs, quote, refs); err != nil {
 		return err
 	}
-	if err := m.reserveBlindMessages(change, refs); err != nil {
+	if err := m.reserveBlindMessages(change, refs, true); err != nil {
 		return err
 	}
 	if m.meltOutputRefs == nil {
