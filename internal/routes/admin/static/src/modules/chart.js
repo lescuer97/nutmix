@@ -1,25 +1,20 @@
 // Chart.js module for time-series visualization
-import 'chartjs-adapter-date-fns';
 import {
   Chart,
   Filler,
-  Legend,
   LineController,
   LineElement,
   LinearScale,
   PointElement,
-  TimeScale,
   Tooltip,
 } from 'chart.js';
 
 Chart.register(
   Filler,
-  Legend,
   LineController,
   LineElement,
   LinearScale,
   PointElement,
-  TimeScale,
   Tooltip,
 );
 
@@ -38,6 +33,43 @@ const COLORS = {
   textColor: '#8b939f',
   textPrimary: '#ffffff'
 };
+
+const hourFormat = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
+const dayFormat = { month: 'short', day: 'numeric' };
+const yearFormat = { year: 'numeric', month: 'short', day: 'numeric' };
+const tooltipFormat = { dateStyle: 'medium', timeStyle: 'medium' };
+
+function formatTimestamp(ms, options) {
+  if (globalThis.Temporal?.Instant) {
+    return Temporal.Instant.fromEpochMilliseconds(Math.round(ms)).toLocaleString(undefined, options);
+  }
+  return new Date(ms).toLocaleString(undefined, options);
+}
+
+function timeAxis(points) {
+  const first = points[0]?.x;
+  const last = points.at(-1)?.x;
+  const span = last - first;
+  const day = 86400000;
+  const format = span < 7 * day ? hourFormat : span < 90 * day ? dayFormat : yearFormat;
+  return {
+    type: 'linear',
+    bounds: 'data',
+    // Avoid a percentage-based range around an epoch timestamp for a single bucket.
+    ...(span === 0 && { min: first - 3600000, max: first + 3600000 }),
+    title: { display: true, text: 'Time', color: COLORS.textColor,
+      font: { family: "'Inter', sans-serif", size: 12, weight: '500' } },
+    grid: { color: COLORS.gridColor, drawBorder: false },
+    ticks: {
+      display: points.length > 0,
+      color: COLORS.textColor,
+      font: { family: "'Inter', sans-serif", size: 11 },
+      maxRotation: 0,
+      maxTicksLimit: 8,
+      callback: value => formatTimestamp(value, format)
+    }
+  };
+}
 
 // Store chart instances
  const chartInstances = {
@@ -87,7 +119,7 @@ const COLORS = {
  function createChartConfig(data, countLabel) {
   // Transform data for Chart.js
   const chartData = data.map(point => ({
-    x: new Date(point.timestamp * 1000), // Convert Unix timestamp to Date
+    x: point.timestamp * 1000,
     amount: point.totalAmount,
     count: point.count
   }));
@@ -134,19 +166,6 @@ const COLORS = {
         intersect: false
       },
       plugins: {
-        legend: {
-          display: true,
-          position: 'top',
-          labels: {
-            color: COLORS.textPrimary,
-            usePointStyle: true,
-            padding: 20,
-            font: {
-              family: "'Inter', sans-serif",
-              size: 12
-            }
-          }
-        },
         tooltip: {
           backgroundColor: '#161b22',
           titleColor: COLORS.textPrimary,
@@ -157,8 +176,7 @@ const COLORS = {
           displayColors: true,
           callbacks: {
             title: function(tooltipItems) {
-              const date = tooltipItems[0].parsed.x;
-              return new Date(date).toLocaleString();
+              return formatTimestamp(tooltipItems[0].parsed.x, tooltipFormat);
             },
             label: function(context) {
               let label = context.dataset.label || '';
@@ -178,42 +196,7 @@ const COLORS = {
         }
       },
       scales: {
-        x: {
-          type: 'time',
-          time: {
-            displayFormats: {
-              hour: 'MMM d, HH:mm',
-              day: 'MMM d',
-              week: 'MMM d',
-              month: 'MMM yyyy'
-            },
-            tooltipFormat: 'PPpp'
-          },
-          title: {
-            display: true,
-            text: 'Time',
-            color: COLORS.textColor,
-            font: {
-              family: "'Inter', sans-serif",
-              size: 12,
-              weight: '500'
-            }
-          },
-          grid: {
-            color: COLORS.gridColor,
-            drawBorder: false
-          },
-          ticks: {
-            color: COLORS.textColor,
-            font: {
-              family: "'Inter', sans-serif",
-              size: 11
-            },
-            maxRotation: 0,
-            autoSkip: true,
-            maxTicksLimit: 8
-          }
-        },
+        x: timeAxis(chartData),
         y: {
           type: 'linear',
           display: true,
@@ -329,7 +312,7 @@ const COLORS = {
 function createLnChartConfig(data) {
   // Transform data for Chart.js
   const chartData = data.map(point => ({
-    x: new Date(point.timestamp * 1000), // Convert Unix timestamp to Date
+    x: point.timestamp * 1000,
     mint: point.mintAmount,
     melt: point.meltAmount
   }));
@@ -376,19 +359,6 @@ function createLnChartConfig(data) {
         intersect: false
       },
       plugins: {
-        legend: {
-          display: true,
-          position: 'top',
-          labels: {
-            color: COLORS.textPrimary,
-            usePointStyle: true,
-            padding: 20,
-            font: {
-              family: "'Inter', sans-serif",
-              size: 12
-            }
-          }
-        },
         tooltip: {
           backgroundColor: '#161b22',
           titleColor: COLORS.textPrimary,
@@ -399,8 +369,7 @@ function createLnChartConfig(data) {
           displayColors: true,
           callbacks: {
             title: function(tooltipItems) {
-              const date = tooltipItems[0].parsed.x;
-              return new Date(date).toLocaleString();
+              return formatTimestamp(tooltipItems[0].parsed.x, tooltipFormat);
             },
             label: function(context) {
               let label = context.dataset.label || '';
@@ -418,42 +387,7 @@ function createLnChartConfig(data) {
         }
       },
       scales: {
-        x: {
-          type: 'time',
-          time: {
-            displayFormats: {
-              hour: 'MMM d, HH:mm',
-              day: 'MMM d',
-              week: 'MMM d',
-              month: 'MMM yyyy'
-            },
-            tooltipFormat: 'PPpp'
-          },
-          title: {
-            display: true,
-            text: 'Time',
-            color: COLORS.textColor,
-            font: {
-              family: "'Inter', sans-serif",
-              size: 12,
-              weight: '500'
-            }
-          },
-          grid: {
-            color: COLORS.gridColor,
-            drawBorder: false
-          },
-          ticks: {
-            color: COLORS.textColor,
-            font: {
-              family: "'Inter', sans-serif",
-              size: 11
-            },
-            maxRotation: 0,
-            autoSkip: true,
-            maxTicksLimit: 8
-          }
-        },
+        x: timeAxis(chartData),
         y: {
           type: 'linear',
           display: true,
