@@ -80,6 +80,25 @@ func TestCashuAmountChangeSatToMsat(t *testing.T) {
 	}
 }
 
+func TestFiatAmountCannotConvertToLightningUnits(t *testing.T) {
+	for _, from := range []Unit{USD, EUR} {
+		for _, to := range []Unit{Sat, Msat} {
+			original := NewAmount(from, 123)
+			amount := original
+			if err := amount.To(to); !errors.Is(err, ErrCouldNotConvertUnit) || amount != original {
+				t.Fatalf("%v to %v: got %v, %v", original, to, amount, err)
+			}
+		}
+	}
+}
+
+func TestLargeMsatConversionIsExact(t *testing.T) {
+	amount := NewAmount(Msat, math.MaxUint64)
+	if err := amount.To(Sat); err != nil || amount != NewAmount(Sat, math.MaxUint64/1000) {
+		t.Fatalf("large msat to sat: got %v, %v", amount, err)
+	}
+}
+
 func TestAmountToMsatOverflowDoesNotMutate(t *testing.T) {
 	amount := NewAmount(Sat, math.MaxUint64/1000+1)
 
