@@ -614,9 +614,9 @@ func (m *Mint) reserveMeltInputsAndMarkPending(ctx context.Context, meltRequest 
 }
 
 type internalMeltChange struct {
-	quote      cashu.MeltRequestDB
 	signatures []cashu.BlindSignature
 	recovery   []cashu.RecoverSigDB
+	quote      cashu.MeltRequestDB
 }
 
 // Prepare change without holding transitionMu or a transaction across a remote signer call.
