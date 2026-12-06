@@ -11,7 +11,6 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lescuer97/nutmix/api/cashu"
 )
 
@@ -156,12 +155,11 @@ func (m *Mint) ReserveAuthBlindToken(authProof cashu.AuthProof) (cashu.Proof, er
 			slog.Warn("rollback error", slog.Any("error", rollbackErr))
 		}
 	}()
-	if err = m.MintDB.SaveProof(tx, proofArray); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "unique_y" {
+	if err = m.MintDB.SaveProof(ctx, tx, proofArray); err != nil {
+		if errors.Is(err, cashu.ErrProofPending) || errors.Is(err, cashu.ErrProofSpent) {
 			return cashu.Proof{}, errors.New("authProof already used")
 		}
-		return cashu.Proof{}, fmt.Errorf("m.MintDB.SaveProof(tx, proofArray). %w", err)
+		return cashu.Proof{}, fmt.Errorf("m.MintDB.SaveProof(ctx, tx, proofArray). %w", err)
 	}
 	err = m.MintDB.Commit(ctx, tx)
 	if err != nil {
@@ -180,8 +178,10 @@ func (m *Mint) checkAuthBlindTokenUnused(ctx context.Context, y cashu.WrappedPub
 	if err != nil {
 		return err
 	}
-	if len(proofs) != 0 {
-		return errors.New("authProof already used")
+	for _, proof := range proofs {
+		if proof.State != cashu.PROOF_UNSPENT {
+			return errors.New("authProof already used")
+		}
 	}
 	return nil
 }

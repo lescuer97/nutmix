@@ -322,19 +322,29 @@ func (pql Postgresql) GetProofsFromSecret(tx pgx.Tx, SecretList []string) (cashu
 	return proofList, nil
 }
 
-func (pql Postgresql) SaveProof(tx pgx.Tx, proofs []cashu.Proof) error {
-	entries := make([][]any, 0, len(proofs))
-	columns := []string{"c", "secret", "amount", "id", "y", "witness", "seen_at", "state", "quote"}
-	tableName := "proofs"
-
+func (pql Postgresql) SaveProof(ctx context.Context, tx pgx.Tx, proofs []cashu.Proof) error {
 	for _, proof := range proofs {
-		entries = append(entries, []any{proof.C, proof.Secret, proof.Amount, proof.Id, proof.Y, proof.Witness, proof.SeenAt, proof.State, proof.Quote})
-	}
-
-	_, err := tx.CopyFrom(context.Background(), pgx.Identifier{tableName}, columns, pgx.CopyFromRows(entries))
-
-	if err != nil {
-		return databaseError(fmt.Errorf("inserting to DB: %w", err))
+		tag, err := tx.Exec(ctx, `INSERT INTO proofs (c, secret, amount, id, y, witness, seen_at, state, quote)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+			ON CONFLICT (secret, y) DO UPDATE SET c = EXCLUDED.c, amount = EXCLUDED.amount,
+			id = EXCLUDED.id, witness = EXCLUDED.witness, seen_at = EXCLUDED.seen_at,
+			state = EXCLUDED.state, quote = EXCLUDED.quote
+			WHERE proofs.state = 'UNSPENT' AND EXCLUDED.state = 'PENDING'`,
+			proof.C, proof.Secret, proof.Amount, proof.Id, proof.Y, proof.Witness, proof.SeenAt, proof.State, proof.Quote)
+		if err != nil {
+			return databaseError(err)
+		}
+		if tag.RowsAffected() == 0 {
+			// ON CONFLICT locked the row even though its WHERE clause rejected it.
+			var state cashu.ProofState
+			if err := tx.QueryRow(ctx, `SELECT state FROM proofs WHERE secret = $1 AND y = $2`, proof.Secret, proof.Y).Scan(&state); err != nil {
+				return databaseError(err)
+			}
+			if state == cashu.PROOF_PENDING {
+				return cashu.ErrProofPending
+			}
+			return cashu.ErrProofSpent
+		}
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -43,6 +44,7 @@ type MockDB struct {
 	ReturnError                      int64
 	LastSearchSince                  int64
 	LastSearchLimit                  int
+	proofsMu                         sync.Mutex
 	outputsMu                        sync.Mutex
 }
 
@@ -203,6 +205,8 @@ func (m *MockDB) ChangeCheckingId(tx pgx.Tx, quote string, checking_id string) e
 }
 
 func (m *MockDB) GetProofsFromSecret(tx pgx.Tx, SecretList []string) (cashu.Proofs, error) {
+	m.proofsMu.Lock()
+	defer m.proofsMu.Unlock()
 	var proofs cashu.Proofs
 	for i := 0; i < len(SecretList); i++ {
 		secret := SecretList[i]
@@ -217,6 +221,8 @@ func (m *MockDB) GetProofsFromSecret(tx pgx.Tx, SecretList []string) (cashu.Proo
 	return proofs, nil
 }
 func (m *MockDB) GetProofsFromQuote(tx pgx.Tx, quote string) (cashu.Proofs, error) {
+	m.proofsMu.Lock()
+	defer m.proofsMu.Unlock()
 	var proofs cashu.Proofs
 
 	for j := 0; j < len(m.Proofs); j++ {
@@ -230,18 +236,43 @@ func (m *MockDB) GetProofsFromQuote(tx pgx.Tx, quote string) (cashu.Proofs, erro
 	return proofs, nil
 }
 
-func (m *MockDB) SaveProof(tx pgx.Tx, proofs []cashu.Proof) error {
-	m.Proofs = append(m.Proofs, proofs...)
+func (m *MockDB) SaveProof(ctx context.Context, tx pgx.Tx, proofs []cashu.Proof) error {
+	m.proofsMu.Lock()
+	defer m.proofsMu.Unlock()
+	type key struct{ secret, y string }
+	indices := make(map[key]int, len(m.Proofs))
+	updated := slices.Clone(m.Proofs)
+	for i, proof := range updated {
+		indices[key{proof.Secret, proof.Y.ToHex()}] = i
+	}
+	for _, proof := range proofs {
+		k := key{proof.Secret, proof.Y.ToHex()}
+		if i, ok := indices[k]; ok {
+			if updated[i].State == cashu.PROOF_PENDING {
+				return cashu.ErrProofPending
+			}
+			if updated[i].State != cashu.PROOF_UNSPENT || proof.State != cashu.PROOF_PENDING {
+				return cashu.ErrProofSpent
+			}
+			updated[i] = proof
+		} else {
+			indices[k] = len(updated)
+			updated = append(updated, proof)
+		}
+	}
+	m.Proofs = updated
 	return nil
 }
 
 func (m *MockDB) GetProofsFromSecretCurve(tx pgx.Tx, Ys []cashu.WrappedPublicKey) (cashu.Proofs, error) {
+	m.proofsMu.Lock()
+	defer m.proofsMu.Unlock()
 	var proofs cashu.Proofs
 	for i := 0; i < len(Ys); i++ {
 		secretCurve := Ys[i]
 
 		for j := 0; j < len(m.Proofs); j++ {
-			if secretCurve == m.Proofs[j].Y {
+			if secretCurve.ToHex() == m.Proofs[j].Y.ToHex() {
 				proofs = append(proofs, m.Proofs[j])
 			}
 		}
@@ -251,10 +282,13 @@ func (m *MockDB) GetProofsFromSecretCurve(tx pgx.Tx, Ys []cashu.WrappedPublicKey
 }
 
 func (m *MockDB) DeleteProofs(tx pgx.Tx, proofs cashu.Proofs) error {
-	for i := 0; i < len(m.Proofs); i++ {
+	m.proofsMu.Lock()
+	defer m.proofsMu.Unlock()
+	for i := len(m.Proofs) - 1; i >= 0; i-- {
 		for j := 0; j < len(proofs); j++ {
-			if proofs[j].Y == m.Proofs[i].Y {
+			if proofs[j].Y.ToHex() == m.Proofs[i].Y.ToHex() {
 				m.Proofs = append(m.Proofs[:i], m.Proofs[i+1:]...)
+				break
 			}
 		}
 	}
@@ -263,9 +297,11 @@ func (m *MockDB) DeleteProofs(tx pgx.Tx, proofs cashu.Proofs) error {
 }
 
 func (m *MockDB) SetProofsState(tx pgx.Tx, proofs cashu.Proofs, state cashu.ProofState) error {
+	m.proofsMu.Lock()
+	defer m.proofsMu.Unlock()
 	for i := 0; i < len(m.Proofs); i++ {
 		for j := 0; j < len(proofs); j++ {
-			if proofs[j].Secret == m.Proofs[i].Secret {
+			if proofs[j].Y.ToHex() == m.Proofs[i].Y.ToHex() {
 				m.Proofs[i].State = state
 			}
 		}

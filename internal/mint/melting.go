@@ -646,7 +646,7 @@ func (m *Mint) reserveMeltInputsForOperation(ctx context.Context, meltRequest ca
 
 	proofs, err := m.validateProofsUnspent(sizeCheckTx, meltRequest.Inputs)
 	if err != nil {
-		return cashu.MeltRequestDB{}, fmt.Errorf("m.validateProofsUnspent(sizeCheckTx, request.Inputs). %w", err)
+		return cashu.MeltRequestDB{}, fmt.Errorf("validate melt proofs: %w", err)
 	}
 
 	err = m.ValidateOutputsNotSpent(sizeCheckTx, meltRequest.Outputs)
@@ -655,9 +655,9 @@ func (m *Mint) reserveMeltInputsForOperation(ctx context.Context, meltRequest ca
 	}
 
 	proofs.SetPendingAndQuoteRef(quote.Quote)
-	err = m.MintDB.SaveProof(sizeCheckTx, proofs)
+	err = m.MintDB.SaveProof(ctx, sizeCheckTx, proofs)
 	if err != nil {
-		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.SaveProof(sizeCheckTx, proofs). %w", err)
+		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.SaveProof(ctx, sizeCheckTx, proofs). %w", err)
 	}
 
 	quote.State = cashu.PENDING
@@ -1029,9 +1029,10 @@ func sameProofYs(left, right cashu.Proofs) bool {
 func (m *Mint) bolt11Melt(ctx context.Context, meltRequest cashu.PostMeltBolt11Request) (cashu.MeltRequestDB, cashu.PostMeltQuoteBolt11Response, error) {
 	op := m.beginMeltOperation(meltRequest.Quote)
 	defer m.endMeltOperation(op)
-	quote, err := m.refreshMeltQuoteStateForOperation(ctx, meltRequest.Quote, op)
+	// Execution must not reconcile an existing pending payment on a retry.
+	quote, _, _, err := m.readMeltRefreshState(ctx, meltRequest.Quote, op)
 	if err != nil {
-		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, fmt.Errorf("m.RefreshMeltQuoteState(ctx, quoteId): %w", err)
+		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, fmt.Errorf("read melt quote: %w", err)
 	}
 
 	meltRequestData, err := m.validateBolt11MeltInputs(meltRequest, quote)

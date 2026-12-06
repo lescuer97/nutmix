@@ -3,6 +3,7 @@ package mint
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -140,11 +141,26 @@ func (db *meltEventDB) GetMeltChangeByQuote(_ pgx.Tx, quote string) ([]cashu.Mel
 	return change, nil
 }
 
-func (db *meltEventDB) SaveProof(_ pgx.Tx, proofs []cashu.Proof) error {
-	staged := append([]cashu.Proof(nil), proofs...)
+func (db *meltEventDB) SaveProof(_ context.Context, _ pgx.Tx, proofs []cashu.Proof) error {
+	staged := make(map[string]cashu.Proof, len(proofs))
+	for _, proof := range proofs {
+		key := proof.Y.ToHex()
+		stored, exists := staged[key]
+		if !exists && !db.deleted[key] {
+			stored, exists = db.proofs[key]
+		}
+		if exists {
+			if stored.State == cashu.PROOF_PENDING {
+				return cashu.ErrProofPending
+			}
+			if stored.State != cashu.PROOF_UNSPENT || proof.State != cashu.PROOF_PENDING {
+				return cashu.ErrProofSpent
+			}
+		}
+		staged[key] = proof
+	}
 	db.staged = append(db.staged, func() {
-		for _, proof := range staged {
-			key := proof.Y.ToHex()
+		for key, proof := range staged {
 			db.proofs[key] = proof
 			delete(db.deleted, key)
 		}
@@ -689,5 +705,97 @@ func TestRefreshMeltEventsEmitsUnspentAndUnpaidOnFailure(t *testing.T) {
 	}
 	if db.quote.State != cashu.UNPAID {
 		t.Fatalf("committed quote state = %q, want UNPAID", db.quote.State)
+	}
+}
+
+func TestExecuteMeltReservationConflicts(t *testing.T) {
+	const other = "other-melt"
+	for _, tc := range []struct {
+		want error
+		name string
+	}{
+		{cashu.ErrProofPending, "foreign pending proof"},
+		{cashu.ErrProofSpent, "spent proof"},
+		{cashu.ErrQuoteIsPending, "pending quote"},
+		{cashu.ErrBlindMessageAlreadySigned, "pending change"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWatchedMelt(t, "requested-melt")
+			proof := f.request.Inputs[0]
+			owner := other
+			output := cashu.BlindedMessage{B_: proof.C, Id: proof.Id, Amount: 1, Witness: ""}
+			f.request.Outputs = []cashu.BlindedMessage{output}
+			switch tc.want {
+			case cashu.ErrQuoteIsPending:
+				owner = f.request.Quote
+				f.db.quote.State = cashu.PENDING
+				fallthrough
+			case cashu.ErrProofPending:
+				proof.State = cashu.PROOF_PENDING
+			case cashu.ErrProofSpent:
+				proof.State = cashu.PROOF_SPENT
+			case cashu.ErrBlindMessageAlreadySigned:
+				// The UNSPENT-to-PENDING update must roll back with the output conflict.
+				f.db.change[owner] = []cashu.BlindedMessage{output}
+				f.db.outputState[output.B_.ToHex()] = "PENDING"
+			}
+			proof.Quote = &owner
+			f.db.proofs[f.proofY] = proof
+			quote, proofs := f.db.quote, maps.Clone(f.db.proofs)
+			change, outputs := maps.Clone(f.db.change), maps.Clone(f.db.outputState)
+			backend := reviewBackend{
+				meltEventBackend: newMeltEventSuccessBackend(),
+				check: func() lightning.PaymentStatus {
+					t.Fatal("unexpected payment status check")
+					return lightning.SETTLED
+				},
+				pay: func() lightning.PaymentResponse {
+					t.Fatal("unexpected payment attempt")
+					return lightning.PaymentResponse{
+						Preimage: "", PaymentRequest: "", Rhash: "", CheckingId: "",
+						PaymentState: lightning.FAILED, PaidFee: cashu.NewAmount(cashu.Sat, 0),
+					}
+				},
+			}
+			m := newEventMint(f.db, backend, f.observer)
+			_, err := m.ExecuteMelt(context.Background(), f.request, Bolt11)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("ExecuteMelt error = %v, want %v", err, tc.want)
+			}
+			if !reflect.DeepEqual(f.db.quote, quote) || !reflect.DeepEqual(f.db.proofs, proofs) || len(f.db.deleted) != 0 {
+				t.Fatalf("quote or proofs changed: %+v, %+v", f.db.quote, f.db.proofs)
+			}
+			if !reflect.DeepEqual(f.db.change, change) || !maps.Equal(f.db.outputState, outputs) || len(f.db.recovery) != 0 {
+				t.Fatalf("change reservation or signatures changed: %+v, %+v, %+v", f.db.change, f.db.outputState, f.db.recovery)
+			}
+			if len(f.proofCh) != 0 || len(f.meltCh) != 0 {
+				t.Fatal("rejected melt emitted events")
+			}
+		})
+	}
+}
+
+func TestExecuteMeltReusesStoredUnspentProof(t *testing.T) {
+	f := newWatchedMelt(t, "reuse-unspent")
+	oldQuote := "old-quote"
+	proof := f.request.Inputs[0]
+	proof.Quote = &oldQuote
+	f.db.proofs[f.proofY] = proof
+	backend := newMeltEventSuccessBackend()
+	payments := 0
+	backend.onPayInvoice = func() {
+		payments++
+		stored := f.db.proofs[f.proofY]
+		if stored.Quote == nil || *stored.Quote != f.request.Quote || stored.State != cashu.PROOF_PENDING || f.db.quote.State != cashu.PENDING {
+			t.Fatalf("payment without committed reservation: %+v, %+v", stored, f.db.quote)
+		}
+	}
+	m := newEventMint(f.db, backend, f.observer)
+	response, err := m.ExecuteMelt(context.Background(), f.request, Bolt11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payments != 1 || response.State != cashu.PAID || f.db.quote.State != cashu.PAID || f.db.proofs[f.proofY].State != cashu.PROOF_SPENT {
+		t.Fatalf("payments=%d, response=%s, quote=%s, proof=%s", payments, response.State, f.db.quote.State, f.db.proofs[f.proofY].State)
 	}
 }

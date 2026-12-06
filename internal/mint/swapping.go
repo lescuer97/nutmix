@@ -70,15 +70,18 @@ func (m *Mint) reserveSwapInputs(ctx context.Context, request cashu.PostSwapRequ
 		return nil, fmt.Errorf("reserve swap outputs: %w", err)
 	}
 
-	proofs.SetProofsState(cashu.PROOF_PENDING)
-	err = m.MintDB.SaveProof(sizeCheckTx, proofs)
+	for i := range proofs {
+		proofs[i].State = cashu.PROOF_PENDING
+		proofs[i].Quote = nil // Swap inputs do not belong to a melt quote.
+	}
+	err = m.MintDB.SaveProof(ctx, sizeCheckTx, proofs)
 	if err != nil {
-		return nil, fmt.Errorf("m.MintDB.SaveProof(sizeCheckTx, proofs). %w", err)
+		return nil, fmt.Errorf("m.MintDB.SaveProof(ctx, sizeCheckTx, proofs). %w", err)
 	}
 
-	err = sizeCheckTx.Commit(ctx)
+	err = m.MintDB.Commit(ctx, sizeCheckTx)
 	if err != nil {
-		return nil, fmt.Errorf("sizeCheckTx.Commit(ctx). %w", err)
+		return nil, fmt.Errorf("m.MintDB.Commit(ctx, sizeCheckTx). %w", err)
 	}
 	if m.Observer != nil {
 		m.Observer.SendProofsEvent(proofs)
@@ -267,13 +270,17 @@ func (m *Mint) validateProofsUnspent(tx pgx.Tx, proofs cashu.Proofs) (cashu.Proo
 		return nil, fmt.Errorf("m.MintDB.GetProofsFromSecretCurve(tx, SecretsList). %w", err)
 	}
 
-	if len(knownProofs) != 0 {
-		for _, p := range knownProofs {
-			if p.State == cashu.PROOF_PENDING {
-				return nil, cashu.ErrProofPending
-			}
+	var blocked error
+	for _, p := range knownProofs {
+		if p.State == cashu.PROOF_PENDING {
+			return nil, cashu.ErrProofPending
 		}
-		return nil, cashu.ErrProofSpent
+		if p.State != cashu.PROOF_UNSPENT {
+			blocked = cashu.ErrProofSpent
+		}
+	}
+	if blocked != nil {
+		return nil, blocked
 	}
 
 	return proofs, nil

@@ -229,7 +229,7 @@ func setupPendingMeltWithChange(t *testing.T, mint *Mint, quoteId string, quoteA
 	if err := mint.MintDB.SaveMeltRequest(tx, meltQuote); err != nil {
 		t.Fatalf("SaveMeltRequest: %v", err)
 	}
-	if err := mint.MintDB.SaveProof(tx, proofs); err != nil {
+	if err := mint.MintDB.SaveProof(ctx, tx, proofs); err != nil {
 		t.Fatalf("SaveProof: %v", err)
 	}
 	if err := mint.MintDB.SaveMeltChange(tx, blanks, quoteId); err != nil {

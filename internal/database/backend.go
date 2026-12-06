@@ -140,7 +140,8 @@ type MintDB interface {
 
 	GetMeltQuotesByState(state cashu.ACTION_STATE) ([]cashu.MeltRequestDB, error)
 
-	SaveProof(tx pgx.Tx, proofs []cashu.Proof) error
+	// SaveProof uses the caller’s transaction; roll it back on any error.
+	SaveProof(ctx context.Context, tx pgx.Tx, proofs []cashu.Proof) error
 	GetProofsFromSecret(tx pgx.Tx, SecretList []string) (cashu.Proofs, error)
 	GetProofsFromSecretCurve(tx pgx.Tx, Ys []cashu.WrappedPublicKey) (cashu.Proofs, error)
 	GetProofsFromQuote(tx pgx.Tx, quote string) (cashu.Proofs, error)

@@ -142,7 +142,7 @@ func (db *swapEventDB) ReleaseBlindMessages(_ pgx.Tx, outputs []cashu.BlindedMes
 	return nil
 }
 
-func (db *swapEventDB) SaveProof(_ pgx.Tx, proofs []cashu.Proof) error {
+func (db *swapEventDB) SaveProof(_ context.Context, _ pgx.Tx, proofs []cashu.Proof) error {
 	for _, proof := range proofs {
 		db.staged = append(db.staged, swapEventOp{kind: "state", keys: []string{proof.Y.ToHex()}, state: proof.State})
 	}

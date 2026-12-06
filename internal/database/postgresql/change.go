@@ -21,7 +21,10 @@ func reserveBlindMessages(tx pgx.Tx, outputs []cashu.BlindedMessage, meltBlanks 
 			amount = &o.Amount
 		}
 		tag, err := tx.Exec(context.Background(), `INSERT INTO blind_messages ("B_", id, amount, witness, created_at, state)
-			VALUES ($1, $2, $3, NULLIF($4, ''), $5, 'PENDING') ON CONFLICT ("B_") DO NOTHING`, o.B_, o.Id, amount, o.Witness, now)
+			VALUES ($1, $2, $3, NULLIF($4, ''), $5, 'PENDING') ON CONFLICT ("B_") DO UPDATE
+						SET id = EXCLUDED.id, amount = EXCLUDED.amount, witness = EXCLUDED.witness,
+						    created_at = EXCLUDED.created_at, state = 'PENDING'
+						WHERE blind_messages.state = 'UNUSED'`, o.B_, o.Id, amount, o.Witness, now)
 		if err != nil {
 			return databaseError(fmt.Errorf("reserve blind message: %w", err))
 		}

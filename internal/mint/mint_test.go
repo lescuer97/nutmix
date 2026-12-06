@@ -187,9 +187,9 @@ func SetupDataOnDB(mint *Mint) error {
 		return fmt.Errorf("mint.MintDB.SaveMeltRequest(tx, melt_quote): %w", err)
 	}
 
-	err = mint.MintDB.SaveProof(tx, proofs)
+	err = mint.MintDB.SaveProof(ctx, tx, proofs)
 	if err != nil {
-		return fmt.Errorf("mint.MintDB.SaveProof(tx, proofs): %w", err)
+		return fmt.Errorf("mint.MintDB.SaveProof(ctx, tx, proofs): %w", err)
 	}
 	//
 	err = mint.MintDB.Commit(ctx, tx)

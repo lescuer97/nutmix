@@ -264,7 +264,7 @@ func TestSaveProofAndGetBySecret_ValidPubkey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	err = db.SaveProof(tx, []cashu.Proof{proof})
+	err = db.SaveProof(ctx, tx, []cashu.Proof{proof})
 	if err != nil {
 		t.Fatalf("db.SaveProof failed: %v", err)
 	}
@@ -368,7 +368,7 @@ func TestSaveProofAndGetBySecretCurve_ValidPubkey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	err = db.SaveProof(tx, []cashu.Proof{proof})
+	err = db.SaveProof(ctx, tx, []cashu.Proof{proof})
 	if err != nil {
 		t.Fatalf("db.SaveProof failed: %v", err)
 	}

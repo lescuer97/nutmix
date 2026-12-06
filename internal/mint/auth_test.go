@@ -7,28 +7,10 @@ import (
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/elnosh/gonuts/crypto"
-	"github.com/jackc/pgx/v5"
 	"github.com/lescuer97/nutmix/api/cashu"
 	mockdb "github.com/lescuer97/nutmix/internal/database/mock_db"
 	localsigner "github.com/lescuer97/nutmix/internal/signer/local_signer"
 )
-
-type authTestDB struct {
-	mockdb.MockDB
-}
-
-// MockDB compares public-key pointers; PostgreSQL compares their encoded values.
-func (db *authTestDB) GetProofsFromSecretCurve(_ pgx.Tx, ys []cashu.WrappedPublicKey) (cashu.Proofs, error) {
-	var proofs cashu.Proofs
-	for _, proof := range db.Proofs {
-		for _, y := range ys {
-			if proof.Y.ToHex() == y.ToHex() {
-				proofs = append(proofs, proof)
-			}
-		}
-	}
-	return proofs, nil
-}
 
 func TestVerifyAuthBlindToken(t *testing.T) {
 	for _, tc := range []struct {
@@ -43,7 +25,7 @@ func TestVerifyAuthBlindToken(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("MINT_PRIVATE_KEY", MintPrivateKey)
-			db := new(authTestDB)
+			db := new(mockdb.MockDB)
 			sig, err := localsigner.SetupLocalSigner(db)
 			if err != nil {
 				t.Fatal(err)

@@ -80,6 +80,23 @@ func TestExecuteSwapDoesNotRequireLightningBackend(t *testing.T) {
 		t.Fatalf("mint.Signer.GetActiveKeys(): %v", err)
 	}
 	inputs := createSpendableProofs(t, mint, activeKeys)
+	// An explicit UNSPENT row is just as spendable as an absent row.
+	stored, err := inputs[0].HashSecretToCurve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.State = cashu.PROOF_UNSPENT
+	ctx := t.Context()
+	tx, err := mint.MintDB.GetTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mint.MintDB.SaveProof(ctx, tx, []cashu.Proof{stored}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mint.MintDB.Commit(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
 	mint.LightningBackend = nil
 
 	_, err = mint.ExecuteSwap(context.Background(), cashu.PostSwapRequest{

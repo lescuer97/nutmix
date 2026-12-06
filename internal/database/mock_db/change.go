@@ -45,7 +45,7 @@ func (m *MockDB) reserveBlindMessages(outputs []cashu.BlindedMessage, refs []str
 		seen[sig.B_.ToHex()] = true
 	}
 	for _, key := range refs {
-		if _, ok := m.blindMessages[key]; ok || seen[key] {
+		if r, ok := m.blindMessages[key]; (ok && r.state != unused) || seen[key] {
 			return databaseError(fmt.Errorf("output %s already reserved: %w", key, cashu.ErrBlindMessageAlreadySigned))
 		}
 		seen[key] = true
