@@ -46,7 +46,7 @@ func TestMigration43UpGuardRollback(t *testing.T) {
 	for _, tc := range []struct{ name, setup, state, reason string }{
 		{"orphan change", `DELETE FROM melt_request WHERE quote = 'q'`, "P0001", "Legacy change has no pending melt quote: q"},
 		{"nonpending melt", `UPDATE melt_request SET state = 'PAID' WHERE quote = 'q'`, "P0001", "Legacy change has no pending melt quote: q"},
-		{"ambiguous pending melt", `INSERT INTO melt_change_message ("B_", created_at, quote, id) VALUES ('\x02', 12, 'q', 'k')`, "P0001", "Cannot recover legacy output order for pending melt quote q"},
+		{"ambiguous pending melt", `INSERT INTO melt_change_message ("B_", created_at, quote, id) VALUES ('\x02', 12, 'q', 'k')`, "P0001", "Reconcile pending melt quote q on the old mint before upgrading"},
 		{"unknown signed amount", `INSERT INTO recovery_signature ("B_", "C_", created_at, id) VALUES ('\x77', '\x03', 12, 'k')`, "P0001", "Unknown amount for legacy recovery signature B_=77"},
 		{"pending and signed collision", `INSERT INTO recovery_signature ("B_", "C_", created_at, id, amount) VALUES ('\x01', '\x03', 12, 'k', 2)`, "23505", "blind_messages_pkey"},
 	} {
@@ -98,7 +98,7 @@ func TestMigration43DownGuardRollback(t *testing.T) {
 			exec43(t, db, `TRUNCATE mint_request, melt_request, blind_messages, blind_signatures`)
 			exec43(t, db, tc.setup)
 			assert43MigrationRejected(t, db, migration43Down, tables, tc.state, tc.reason)
-			assert43(t, db, `SELECT to_regclass('recovery_signature') IS NULL AND to_regclass('melt_change_message') IS NULL
+			assert43(t, db, `SELECT to_regclass('recovery_signature') IS NOT NULL AND to_regclass('melt_change_message') IS NOT NULL
 				AND to_regclass('idx_blind_signatures_created_at') IS NOT NULL
 				AND to_regprocedure('valid_output_b_refs(text[])') IS NOT NULL`)
 		})

@@ -94,7 +94,7 @@ func TestMigration43RoundTrip(t *testing.T) {
 	assert43(t, db, `SELECT output_b_refs IS NULL FROM melt_request WHERE quote = 'no-blanks'`)
 	assert43(t, db, `SELECT output_b_refs IS NULL FROM mint_request WHERE quote = 'issued'`)
 	assert43(t, db, `SELECT to_regclass('idx_blind_signatures_created_at') IS NOT NULL
-		AND to_regclass('recovery_signature') IS NULL AND to_regclass('melt_change_message') IS NULL`)
+		AND to_regclass('recovery_signature') IS NOT NULL AND to_regclass('melt_change_message') IS NOT NULL`)
 	if err := migration43Down(db); err != nil {
 		t.Fatal(err)
 	}

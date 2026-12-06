@@ -53,11 +53,13 @@ BEGIN
     SELECT c.quote INTO bad_quote FROM melt_change_message c
     LEFT JOIN melt_request q USING (quote) WHERE q.state IS DISTINCT FROM 'PENDING' LIMIT 1;
     IF FOUND THEN
-        RAISE EXCEPTION 'Legacy change has no pending melt quote: %', bad_quote;
+        RAISE EXCEPTION 'Legacy change has no pending melt quote: %', bad_quote
+                    USING HINT = 'Run legacy_change_preflight.sql on schema 42 and follow the README reconciliation steps for nonpending or orphan change.';
     END IF;
-    SELECT quote INTO bad_quote FROM melt_change_message GROUP BY quote HAVING count(*) > 1 LIMIT 1;
+    SELECT quote INTO bad_quote FROM melt_change_message GROUP BY quote HAVING count(*) > 1 ORDER BY quote LIMIT 1;
     IF FOUND THEN
-        RAISE EXCEPTION 'Cannot recover legacy output order for pending melt quote %', bad_quote;
+        RAISE EXCEPTION 'Reconcile pending melt quote % on the old mint before upgrading: legacy change output order is unknown', bad_quote
+                    USING HINT = 'See the schema 42 to 43 upgrade steps in README.md to list all affected quotes. If the payment is still pending, wait.';
     END IF;
 END;
 $$;
@@ -74,30 +76,28 @@ SELECT "B_", id, NULL, created_at, 'PENDING' FROM melt_change_message;
 UPDATE melt_request q SET output_b_refs = ARRAY[encode(c."B_", 'hex')]
 FROM melt_change_message c WHERE q.quote = c.quote;
 -- Legacy recovery signatures carry no quote association. Leave unknown refs NULL.
-DROP TABLE recovery_signature, melt_change_message;
+
+-- Keep the source tables as readable snapshots, not live issuance data.
+-- +goose StatementBegin
+CREATE FUNCTION reject_legacy_issuance_write() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '% is a read-only archive; use blind_messages and blind_signatures', TG_TABLE_NAME
+        USING ERRCODE = '55000';
+END;
+$$;
+-- +goose StatementEnd
+
+CREATE TRIGGER legacy_issuance_read_only BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+    ON recovery_signature FOR EACH STATEMENT EXECUTE FUNCTION reject_legacy_issuance_write();
+CREATE TRIGGER legacy_issuance_read_only BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+    ON melt_change_message FOR EACH STATEMENT EXECUTE FUNCTION reject_legacy_issuance_write();
 
 CREATE INDEX idx_blind_signatures_created_at ON blind_signatures (created_at)
     INCLUDE (id, amount) WHERE state = 'SIGNED';
 
 -- +goose Down
-LOCK TABLE mint_request, melt_request, blind_messages, blind_signatures IN ACCESS EXCLUSIVE MODE;
-
-CREATE TABLE recovery_signature (
-    amount int4,
-    id text NOT NULL,
-    "B_" bytea NOT NULL,
-    "C_" bytea NOT NULL,
-    created_at bigint NOT NULL,
-    dleq_e bytea,
-    dleq_s bytea,
-    CONSTRAINT unique_recovery_B_ UNIQUE ("B_")
-);
-CREATE TABLE melt_change_message (
-    "B_" bytea NOT NULL,
-    created_at bigint NOT NULL,
-    quote text NOT NULL,
-    id text NOT NULL
-);
+LOCK TABLE mint_request, melt_request, blind_messages, blind_signatures, recovery_signature, melt_change_message IN ACCESS EXCLUSIVE MODE;
 
 -- Accept only states whose legacy projection would recreate the same rows
 -- and refs on Up, including the distinction between absent and empty refs.
@@ -131,6 +131,12 @@ BEGIN
 END;
 $$;
 -- +goose StatementEnd
+
+-- Replace the frozen snapshots: they do not include changes made since Up.
+DROP TRIGGER legacy_issuance_read_only ON recovery_signature;
+DROP TRIGGER legacy_issuance_read_only ON melt_change_message;
+DROP FUNCTION reject_legacy_issuance_write();
+TRUNCATE recovery_signature, melt_change_message;
 
 -- Assignment to int4 also rejects out-of-range amounts without truncation.
 INSERT INTO recovery_signature (amount, id, "B_", "C_", created_at, dleq_e, dleq_s)
