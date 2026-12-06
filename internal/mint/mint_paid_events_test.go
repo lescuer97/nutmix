@@ -213,8 +213,8 @@ func TestMintPaidEventsInternalSettlementEmitsPaidWithMeltEvents(t *testing.T) {
 		t.Fatalf("reserveMeltInputsAndMarkPending() error = %v", err)
 	}
 
-	if states := drainMeltEventProofStates(proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_PENDING}) {
-		t.Fatalf("proof event states = %v, want [PENDING]", states)
+	if states := drainMeltEventProofStates(proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_SPENT}) {
+		t.Fatalf("proof event states = %v, want [SPENT]", states)
 	}
 	if quotes := drainEvents(meltCh); len(quotes) != 1 || quotes[0].State != cashu.PAID {
 		t.Fatalf("melt events = %+v, want a single PAID event", quotes)
@@ -264,6 +264,9 @@ func TestMintPaidEventsInternalSettlementNoEventWhenCommitFails(t *testing.T) {
 	}
 	if events := drainEvents(meltCh); len(events) != 0 {
 		t.Fatalf("melt events = %+v, want none after a failed commit", events)
+	}
+	if events := drainEvents(proofCh); len(events) != 0 {
+		t.Fatalf("proof events = %+v, want none after a failed commit", events)
 	}
 }
 

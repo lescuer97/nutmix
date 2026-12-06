@@ -610,10 +610,34 @@ func (m *Mint) validateBolt11MeltInputs(meltRequest cashu.PostMeltBolt11Request,
 func (m *Mint) reserveMeltInputsAndMarkPending(ctx context.Context, meltRequest cashu.PostMeltBolt11Request) (cashu.MeltRequestDB, error) {
 	op := m.beginMeltOperation(meltRequest.Quote)
 	defer m.endMeltOperation(op)
-	return m.reserveMeltInputsForOperation(ctx, meltRequest, op)
+	return m.reserveMeltInputsForOperation(ctx, meltRequest, op, nil)
 }
 
-func (m *Mint) reserveMeltInputsForOperation(ctx context.Context, meltRequest cashu.PostMeltBolt11Request, op *meltOperation) (cashu.MeltRequestDB, error) {
+type internalMeltChange struct {
+	quote      cashu.MeltRequestDB
+	signatures []cashu.BlindSignature
+	recovery   []cashu.RecoverSigDB
+}
+
+// Prepare change without holding transitionMu or a transaction across a remote signer call.
+func (m *Mint) prepareInternalMeltChange(ctx context.Context, quote cashu.MeltRequestDB, outputs cashu.BlindedMessages, data bolt11MeltData) (*internalMeltChange, error) {
+	if len(outputs) == 0 {
+		return nil, nil
+	}
+	internal, err := m.IsInternalTransaction(ctx, quote.Request)
+	if err != nil || !internal {
+		return nil, err
+	}
+	// Validation already checked that the inputs cover the principal and input fee.
+	overpaid := data.AmountProofs.Amount - quote.Amount - data.Fee.Amount
+	sigs, recovery, err := m.GetChangeOutput(append(cashu.BlindedMessages(nil), outputs...), overpaid, quote.Unit)
+	if err != nil {
+		return nil, err
+	}
+	return &internalMeltChange{quote: quote, signatures: sigs, recovery: recovery}, nil
+}
+
+func (m *Mint) reserveMeltInputsForOperation(ctx context.Context, meltRequest cashu.PostMeltBolt11Request, op *meltOperation, change *internalMeltChange) (cashu.MeltRequestDB, error) {
 	m.transitionMu.Lock()
 	defer m.transitionMu.Unlock()
 	// check if proofs are spent and if outputs are spent
@@ -676,6 +700,25 @@ func (m *Mint) reserveMeltInputsForOperation(ctx context.Context, meltRequest ca
 		return cashu.MeltRequestDB{}, fmt.Errorf("m.settleIfInternalMelt(ctx, preparationTx, quote). %w", err)
 	}
 
+	if quote.State == cashu.PAID {
+		var recovery []cashu.RecoverSigDB
+		if len(meltRequest.Outputs) > 0 {
+			if change == nil || !sameMeltReservationDetails(quote, change.quote) {
+				return cashu.MeltRequestDB{}, errors.New("internal melt changed during change preparation")
+			}
+			quote.Change, recovery = change.signatures, change.recovery
+		}
+		if err := m.finishMeltChange(sizeCheckTx, quote.Quote, recovery); err != nil {
+			return cashu.MeltRequestDB{}, err
+		}
+		if err := m.MintDB.SetProofsState(sizeCheckTx, proofs, cashu.PROOF_SPENT); err != nil {
+			return cashu.MeltRequestDB{}, fmt.Errorf("spend internal melt proofs: %w", err)
+		}
+		proofs.SetProofsState(cashu.PROOF_SPENT)
+	} else if change != nil {
+		return cashu.MeltRequestDB{}, errors.New("internal melt no longer matches mint quote")
+	}
+
 	// An internal settlement pays the matching mint quote in the same
 	// transaction. Snapshot the committed mint state before the commit so the
 	// notification is not raced by a later write, and skip the read entirely
@@ -697,7 +740,6 @@ func (m *Mint) reserveMeltInputsForOperation(ctx context.Context, meltRequest ca
 		return cashu.MeltRequestDB{}, fmt.Errorf("m.MintDB.Commit(ctx, sizeCheckTx). %w", err)
 	}
 	op.reservedLocked()
-	proofs.SetProofsState(cashu.PROOF_PENDING)
 	if m.Observer != nil {
 		m.Observer.SendProofsEvent(proofs)
 		m.Observer.SendMeltEvent(quote)
@@ -953,8 +995,7 @@ func (m *Mint) finalizeMeltForOperation(ctx context.Context, meltData bolt11Melt
 	if err != nil {
 		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, nil, fmt.Errorf("m.MintDB.GetProofsFromQuote(paidLnxTx, quote.Quote). %w", err)
 	}
-	// Internal settlement has already marked the quote paid, but its proofs
-	// still need finalization. A reconciler may instead have completed both.
+	// A concurrent reconciler may have completed settlement.
 	completed := current.State == cashu.PAID
 	for _, proof := range proofs {
 		if proof.State != cashu.PROOF_SPENT {
@@ -1042,9 +1083,17 @@ func (m *Mint) bolt11Melt(ctx context.Context, meltRequest cashu.PostMeltBolt11R
 	if lightning.IsBackendEndOfLife(m.LightningBackend) {
 		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, lightning.ErrLNBackendEndOfLife
 	}
-	quote, err = m.reserveMeltInputsForOperation(ctx, meltRequest, op)
+	change, err := m.prepareInternalMeltChange(ctx, quote, meltRequest.Outputs, meltRequestData)
+	if err != nil {
+		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, fmt.Errorf("prepare internal melt change: %w", err)
+	}
+	quote, err = m.reserveMeltInputsForOperation(ctx, meltRequest, op, change)
 	if err != nil {
 		return cashu.MeltRequestDB{}, cashu.PostMeltQuoteBolt11Response{}, fmt.Errorf("m.reserveMeltInputsAndMarkPending(ctx, meltRequest): %w", err)
+	}
+
+	if quote.State == cashu.PAID {
+		return quote, quote.GetPostMeltQuoteResponse(), nil
 	}
 
 	quote, lnFee, err := m.attemptMeltPaymentForOperation(ctx, meltRequest, quote, op)
