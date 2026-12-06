@@ -24,7 +24,7 @@ type CLNGRPCWallet struct {
 }
 
 func getTlsConfig(clientCert string, clientKey string, caCert string) (*tls.Config, error) {
-	//nolint:exhaustruct
+	//nolint:exhaustruct_v5
 	tlsConfig := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 	}
@@ -87,177 +87,12 @@ func (l *CLNGRPCWallet) SetupGrpc(host string, caCert string, clientCert string,
 	return nil
 }
 
-func (l *CLNGRPCWallet) clnGrpcPayInvoice(invoice string, feeReserve cashu.Amount, lightningResponse *PaymentResponse) error {
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "rune", l.macaroon)
-	client := cln_grpc.NewNodeClient(l.grpcClient)
-
-	// Convert feeReserve to Msat for CLN gRPC
-	feeMsat := cashu.NewAmount(feeReserve.Unit, feeReserve.Amount)
-	err := feeMsat.To(cashu.Msat)
-	if err != nil {
-		return fmt.Errorf(`feeReserve.To(cashu.Msat) %w`, err)
-	}
-
-	max_fee := cln_grpc.Amount{
-		Msat: feeMsat.Amount,
-	}
-
-	sendRequest := cln_grpc.PayRequest{Bolt11: invoice, Maxfee: &max_fee} //nolint:exhaustruct
-
-	res, err := client.Pay(ctx, &sendRequest)
-
-	if err != nil {
-		return err
-	}
-
-	if res.Status == cln_grpc.PayResponse_FAILED {
-		return fmt.Errorf("payment failed")
-	}
-	switch res.Status {
-	case cln_grpc.PayResponse_FAILED:
-		lightningResponse.PaymentState = FAILED
-		return fmt.Errorf("payment failed")
-	case cln_grpc.PayResponse_PENDING:
-		lightningResponse.PaymentState = PENDING
-		return nil
-	}
-
-	lightningResponse.PaymentRequest = invoice
-	lightningResponse.PaymentState = SETTLED
-	lightningResponse.Preimage = hex.EncodeToString(res.PaymentPreimage)
-	// Fee is returned in Msat, create Amount and convert back to original unit
-	feePaidMsat := cashu.NewAmount(cashu.Msat, (res.AmountSentMsat.Msat - res.AmountMsat.Msat))
-	err = feePaidMsat.To(feeReserve.Unit)
-	if err != nil {
-		return fmt.Errorf(`feePaidMsat.To(feeReserve.Unit) %w`, err)
-	}
-	lightningResponse.PaidFee = feePaidMsat
-
-	return nil
-}
-func (l *CLNGRPCWallet) clnGrpcPayPartialInvoice(invoice string,
-	_ *zpay32.Invoice,
-	feeReserve cashu.Amount,
-	amount cashu.Amount,
-	lightningResponse *PaymentResponse) error {
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "rune", l.macaroon)
-	client := cln_grpc.NewNodeClient(l.grpcClient)
-
-	err := amount.To(cashu.Msat)
-	if err != nil {
-		return fmt.Errorf(`amount.To(cashu.Msat) %w`, err)
-	}
-	err = feeReserve.To(cashu.Msat)
-	if err != nil {
-		return fmt.Errorf(`feeReserve.To(cashu.Msat) %w`, err)
-	}
-
-	max_fee := cln_grpc.Amount{
-		Msat: feeReserve.Amount,
-	}
-
-	partialSats := cln_grpc.Amount{
-		Msat: amount.Amount,
-	}
-	sendRequest := cln_grpc.PayRequest{Bolt11: invoice, Maxfee: &max_fee, PartialMsat: &partialSats} //nolint:exhaustruct
-
-	res, err := client.Pay(ctx, &sendRequest)
-
-	if err != nil {
-		return err
-	}
-
-	if res.Status == cln_grpc.PayResponse_FAILED {
-		return fmt.Errorf("payment failed")
-	}
-	switch res.Status {
-	case cln_grpc.PayResponse_FAILED:
-		lightningResponse.PaymentState = FAILED
-		return fmt.Errorf("payment failed")
-	case cln_grpc.PayResponse_PENDING:
-		lightningResponse.PaymentState = PENDING
-		return nil
-	}
-
-	lightningResponse.PaymentRequest = invoice
-	lightningResponse.PaymentState = SETTLED
-	lightningResponse.Preimage = hex.EncodeToString(res.PaymentPreimage)
-	// Fee is returned in Msat, create Amount and convert back to original unit
-	feePaidMsat := cashu.NewAmount(cashu.Msat, (res.AmountSentMsat.Msat - res.AmountMsat.Msat))
-	convertErr := feePaidMsat.To(feeReserve.Unit)
-	if convertErr != nil {
-		return fmt.Errorf(`feePaidMsat.To(feeReserve.Unit) %w`, convertErr)
-	}
-	lightningResponse.PaidFee = feePaidMsat
-
-	return nil
-}
-
-func (l CLNGRPCWallet) PayInvoice(melt_quote cashu.MeltRequestDB, zpayInvoice *zpay32.Invoice, feeReserve cashu.Amount, mpp bool, amount cashu.Amount) (PaymentResponse, error) {
-	var invoiceRes PaymentResponse
-
-	// first check if invoice is already paid.
-	status, _, _, err := l.CheckPayed(melt_quote.Quote, zpayInvoice, melt_quote.CheckingId)
-	if err != nil {
-		return invoiceRes, fmt.Errorf(`l.CheckPayed(hexHash) %w`, err)
-	}
-
-	if status == SETTLED {
-		return invoiceRes, ErrAlreadyPaid
-	}
-	if mpp {
-		err := l.clnGrpcPayPartialInvoice(melt_quote.Request, zpayInvoice, feeReserve, amount, &invoiceRes)
-		if err != nil {
-			return invoiceRes, fmt.Errorf(`l.lndGrpcPayPartialInvoice(invoice, zpayInvoice, feeReserve, amount_sat, &invoiceRes) %w`, err)
-		}
-	} else {
-		err := l.clnGrpcPayInvoice(melt_quote.Request, feeReserve, &invoiceRes)
-		if err != nil {
-			return invoiceRes, fmt.Errorf(`l.clnGrpcPayInvoice(invoice, feeReserve, &invoiceRes) %w`, err)
-		}
-	}
-	invoiceRes.CheckingId = melt_quote.CheckingId
-
-	return invoiceRes, nil
-}
-
-func (l CLNGRPCWallet) CheckPayed(quote string, invoice *zpay32.Invoice, checkingId string) (PaymentStatus, string, cashu.Amount, error) {
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "rune", l.macaroon)
-
-	client := cln_grpc.NewNodeClient(l.grpcClient)
-	fee := cashu.NewAmount(cashu.Sat, 0)
-
-	//nolint:exhaustruct
-	rhash := cln_grpc.ListpaysRequest{
-		PaymentHash: invoice.PaymentHash[:],
-	}
-
-	pays, err := client.ListPays(ctx, &rhash)
-
-	if err != nil {
-		return FAILED, "", fee, err
-	}
-
-	for _, pay := range pays.Pays {
-		switch pay.Status {
-		case cln_grpc.ListpaysPays_COMPLETE:
-			// Fee comes in msat from CLN
-			feeMsat := cashu.NewAmount(cashu.Msat, (pay.AmountSentMsat.Msat - pay.AmountMsat.Msat))
-			return SETTLED, hex.EncodeToString(pay.PaymentHash), feeMsat, nil
-		case cln_grpc.ListpaysPays_PENDING:
-			return PENDING, hex.EncodeToString(pay.PaymentHash), fee, nil
-		case cln_grpc.ListpaysPays_FAILED:
-			return FAILED, hex.EncodeToString(pay.PaymentHash), fee, nil
-		}
-	}
-	return PENDING, "", fee, nil
-}
 func (l CLNGRPCWallet) CheckReceived(quote cashu.MintRequestDB, invoice *zpay32.Invoice) (PaymentStatus, string, error) {
 	ctx := metadata.AppendToOutgoingContext(context.Background(), "rune", l.macaroon)
 
 	client := cln_grpc.NewNodeClient(l.grpcClient)
 
-	//nolint:exhaustruct
+	//nolint:exhaustruct_v5
 	invoiceReq := cln_grpc.ListinvoicesRequest{
 		PaymentHash: invoice.PaymentHash[:],
 	}
@@ -280,69 +115,11 @@ func (l CLNGRPCWallet) CheckReceived(quote cashu.MintRequestDB, invoice *zpay32.
 	return PENDING, "", nil
 }
 
-func (l CLNGRPCWallet) QueryFees(invoice string, zpayInvoice *zpay32.Invoice, mpp bool, amount cashu.Amount) (FeesResponse, error) {
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "rune", l.macaroon)
-
-	feesResponse := FeesResponse{
-		Fees:         cashu.Amount{Unit: cashu.Sat, Amount: 0},
-		AmountToSend: cashu.Amount{Unit: cashu.Sat, Amount: 0},
-		CheckingId:   "",
+func toCLNAmount(amount cashu.Amount) (*cln_grpc.Amount, error) {
+	if err := amount.To(cashu.Msat); err != nil {
+		return nil, err
 	}
-	_, _, _, err := l.CheckPayed("", zpayInvoice, "")
-
-	if err != nil {
-		return feesResponse, fmt.Errorf(`l.CheckPayed(invoice) %w`, err)
-	}
-	client := cln_grpc.NewNodeClient(l.grpcClient)
-
-	queryAmount := amount
-	err = queryAmount.To(cashu.Msat)
-	if err != nil {
-		return FeesResponse{}, fmt.Errorf("amount.To(cashu.Msat). %w", err)
-	}
-
-	amountGrpc := cln_grpc.Amount{
-		Msat: queryAmount.Amount,
-	}
-
-	//nolint:exhaustruct
-	queryRoutes := cln_grpc.GetrouteRequest{
-		Id:         zpayInvoice.Destination.SerializeCompressed(),
-		AmountMsat: &amountGrpc,
-		Riskfactor: 10,
-	}
-
-	res, err := client.GetRoute(ctx, &queryRoutes)
-
-	if err != nil {
-		return feesResponse, err
-	}
-	if res == nil {
-		return feesResponse, fmt.Errorf("no routes found")
-	}
-
-	if len(res.Route) == 0 {
-		return feesResponse, fmt.Errorf("no routes found")
-	}
-
-	feeMsat := amountGrpc.Msat - res.Route[len(res.Route)-1].AmountMsat.Msat
-
-	// Create fee Amount in Msat (what CLN returns) and convert to requested unit
-	feesResponse.Fees = cashu.NewAmount(cashu.Msat, feeMsat)
-	err = feesResponse.Fees.To(amount.Unit)
-	if err != nil {
-		return feesResponse, fmt.Errorf(`feesResponse.Fees.To(amount.Unit) %w`, err)
-	}
-
-	// Apply fee reserve calculation in the target unit
-	feesResponse.Fees.Amount = GetFeeReserve(amount.Amount, feesResponse.Fees.Amount)
-
-	hash := zpayInvoice.PaymentHash[:]
-
-	feesResponse.AmountToSend = amount
-	feesResponse.CheckingId = hex.EncodeToString(hash)
-
-	return feesResponse, nil
+	return &cln_grpc.Amount{Msat: amount.Amount}, nil
 }
 
 func (l CLNGRPCWallet) RequestInvoice(amount cashu.Amount, description *string) (InvoiceResponse, error) {
@@ -356,16 +133,13 @@ func (l CLNGRPCWallet) RequestInvoice(amount cashu.Amount, description *string) 
 
 	client := cln_grpc.NewNodeClient(l.grpcClient)
 
-	err := amount.To(cashu.Msat)
+	amountCln, err := toCLNAmount(amount)
 	if err != nil {
-		return response, fmt.Errorf(`uuid.NewRandom() %w`, err)
-	}
-	amountCln := cln_grpc.Amount{
-		Msat: amount.Amount,
+		return response, fmt.Errorf("convert CLN invoice amount: %w", err)
 	}
 
 	amountOrAllCln := cln_grpc.AmountOrAny_Amount{
-		Amount: &amountCln,
+		Amount: amountCln,
 	}
 	randUuid, err := uuid.NewRandom()
 

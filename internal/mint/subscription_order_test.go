@@ -75,7 +75,7 @@ func TestSubscriptionSnapshotOrdersConcurrentWriter(t *testing.T) {
 				db.proofs[proof.Y.ToHex()] = proofs[0]
 				observer := newObserverForTest()
 				m := newEventMint(db, newMeltEventSuccessBackend(), &observer)
-				m.Signer = &swapEventSigner{} //nolint:exhaustruct // Output-free signing needs no keysets.
+				m.Signer = &swapEventSigner{} //nolint:exhaustruct_v5 // Output-free signing needs no keysets.
 				filters := []string{quote.Quote, "second-mint"}
 				switch kind {
 				case cashu.ProofStateWs:

@@ -122,6 +122,17 @@ func v1AuthRoutes(r *gin.Engine, mint *m.Mint) {
 			return
 		}
 
+		if err := mint.MintDB.ReserveBlindMessages(tx, mintRequest.Outputs); err != nil {
+			if errors.Is(err, cashu.ErrBlindMessageAlreadySigned) {
+				errorCode, details := utils.ParseErrorToCashuErrorCode(err)
+				c.JSON(400, cashu.ErrorCodeToResponse(errorCode, details))
+			} else {
+				_ = c.Error(fmt.Errorf("reserve blind auth outputs: %w", err))
+				c.JSON(500, cashu.ErrorCodeToResponse(cashu.UNKNOWN, nil))
+			}
+			return
+		}
+
 		blindedSignatures, recoverySigsDb, err := mint.Signer.SignBlindMessages(mintRequest.Outputs)
 		if err != nil {
 			slog.Warn("mint.Signer.SignBlindMessages(mintRequest.Outputs)", slog.Any("error", err))

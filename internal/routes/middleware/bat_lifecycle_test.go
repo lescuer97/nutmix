@@ -1,4 +1,4 @@
-//nolint:exhaustruct // Test fixtures intentionally specify only relevant fields.
+//nolint:exhaustruct_v5 // Test fixtures intentionally specify only relevant fields.
 package middleware
 
 import (
@@ -54,7 +54,7 @@ func (db *batLifecycleDB) GetProofsFromSecretCurve(_ pgx.Tx, ys []cashu.WrappedP
 	}
 	return out, nil
 }
-func (db *batLifecycleDB) SaveProof(_ pgx.Tx, ps []cashu.Proof) error {
+func (db *batLifecycleDB) SaveProof(_ context.Context, _ pgx.Tx, ps []cashu.Proof) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	for _, p := range ps {

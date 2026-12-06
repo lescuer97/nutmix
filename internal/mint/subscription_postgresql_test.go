@@ -47,7 +47,7 @@ func TestSubscriptionSnapshotPostgresRowLockOrdering(t *testing.T) {
 	}
 	db := &snapshotPostgresBarrierDB{MintDB: m.MintDB, read: make(chan struct{}), release: make(chan struct{}), reads: 0}
 	m.MintDB = db
-	m.Signer = &swapEventSigner{} //nolint:exhaustruct // Output-free signing needs no keysets.
+	m.Signer = &swapEventSigner{} //nolint:exhaustruct_v5 // Output-free signing needs no keysets.
 	snapshots := make(chan SubscriptionSnapshot, 1)
 	snapshotErr := make(chan error, 1)
 	go func() {

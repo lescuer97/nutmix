@@ -343,6 +343,8 @@ func (m *Mint) bolt11Mint(ctx context.Context, request cashu.PostMintBolt11Reque
 
 	blindSigs, err := m.signMintOutputsAndMarkIssued(ctx, request, mintReq)
 	if err != nil {
+		// FIXME: A definite issuance failure leaves the paid quote and its outputs PENDING.
+		// Do not release them on an ambiguous commit: issuance may have succeeded.
 		return cashu.PostMintBolt11Response{}, err
 	}
 
@@ -377,6 +379,12 @@ func (m *Mint) reserveMintQuoteForIssuance(ctx context.Context, request cashu.Po
 		return cashu.MintRequestDB{}, fmt.Errorf("m.ValidateOutputsNotSpent(tx, request.Outputs). %w", err)
 	}
 
+	if err := m.MintDB.ReserveBlindMessages(tx, request.Outputs); err != nil {
+		return cashu.MintRequestDB{}, fmt.Errorf("reserve mint outputs: %w", err)
+	}
+	if err := m.MintDB.SaveMintOutputRefs(tx, quote.Quote, request.Outputs); err != nil {
+		return cashu.MintRequestDB{}, fmt.Errorf("save mint output references: %w", err)
+	}
 	quote.State = cashu.PENDING
 	if err = m.MintDB.ChangeMintRequestState(tx, quote.Quote, quote.State, quote.Minted); err != nil {
 		return cashu.MintRequestDB{}, fmt.Errorf("m.MintDB.ChangeMintRequestState(tx, quote.Quote, quote.State, quote.Minted). %w", err)
@@ -443,6 +451,7 @@ func (m *Mint) validateMintIssuanceAuth(request cashu.PostMintBolt11Request, min
 		return cashu.ErrMintRequestAlreadyIssued
 	}
 	if mintRequestDB.State == cashu.PENDING {
+		// TODO: Recover interrupted issuance using the quote's reserved outputs.
 		return cashu.ErrQuoteIsPending
 	}
 

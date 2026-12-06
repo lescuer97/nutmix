@@ -34,7 +34,7 @@ func checkOrigin(r *http.Request) bool { return true }
 
 func v1WebSocketRoute(r *gin.Engine, mint *m.Mint) {
 	v1 := r.Group("/v1")
-	//nolint:exhaustruct
+	//nolint:exhaustruct_v5
 	upgrader := websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: checkOrigin}
 	v1.GET("/ws", func(c *gin.Context) {
 		conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)

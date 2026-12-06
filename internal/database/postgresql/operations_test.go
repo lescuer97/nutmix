@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/jackc/pgx/v5"
 	"github.com/lescuer97/nutmix/api/cashu"
 	"github.com/lescuer97/nutmix/internal/utils"
 	"github.com/testcontainers/testcontainers-go"
@@ -263,7 +264,7 @@ func TestSaveProofAndGetBySecret_ValidPubkey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	err = db.SaveProof(tx, []cashu.Proof{proof})
+	err = db.SaveProof(ctx, tx, []cashu.Proof{proof})
 	if err != nil {
 		t.Fatalf("db.SaveProof failed: %v", err)
 	}
@@ -367,7 +368,7 @@ func TestSaveProofAndGetBySecretCurve_ValidPubkey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
-	err = db.SaveProof(tx, []cashu.Proof{proof})
+	err = db.SaveProof(ctx, tx, []cashu.Proof{proof})
 	if err != nil {
 		t.Fatalf("db.SaveProof failed: %v", err)
 	}
@@ -464,6 +465,14 @@ func TestSaveRestoreSigsAndGet_WithoutDLEQ(t *testing.T) {
 	tx, err := db.GetTx(ctx)
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
+	}
+	if err := db.ReserveBlindMessages(tx, []cashu.BlindedMessage{{B_: wrappedB, Id: recoverSig.Id, Amount: recoverSig.Amount, Witness: ""}}); err != nil {
+		t.Fatal(err)
+	}
+	wrongAmount := recoverSig
+	wrongAmount.Amount++
+	if err := db.SaveRestoreSigs(tx, []cashu.RecoverSigDB{wrongAmount}); err == nil {
+		t.Fatal("signed a reservation with a different denomination")
 	}
 	err = db.SaveRestoreSigs(tx, []cashu.RecoverSigDB{recoverSig})
 	if err != nil {
@@ -585,6 +594,12 @@ func TestSaveRestoreSigsAndGet_MultipleSigs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not get transaction. %v", err)
 	}
+	if err := db.ReserveBlindMessages(tx, []cashu.BlindedMessage{
+		{B_: sig1.B_, Id: sig1.Id, Amount: sig1.Amount, Witness: ""},
+		{B_: sig2.B_, Id: sig2.Id, Amount: sig2.Amount, Witness: ""},
+	}); err != nil {
+		t.Fatalf("db.ReserveBlindMessages failed: %v", err)
+	}
 	err = db.SaveRestoreSigs(tx, []cashu.RecoverSigDB{sig1, sig2})
 	if err != nil {
 		t.Fatalf("db.SaveRestoreSigs failed: %v", err)
@@ -619,6 +634,9 @@ func TestSaveRestoreSigsAndGet_MultipleSigs(t *testing.T) {
 		b_Str := hex.EncodeToString(sig.B_.SerializeCompressed())
 		c_Str := hex.EncodeToString(sig.C_.SerializeCompressed())
 
+		if sig.Dleq == nil || sig.Dleq.E == nil || sig.Dleq.S == nil || !sig.Dleq.E.Key.Equals(&dleq.E.Key) || !sig.Dleq.S.Key.Equals(&dleq.S.Key) {
+			t.Errorf("DLEQ mismatch for B_ %s", b_Str)
+		}
 		switch b_Str {
 		case b1_PubkeyStr:
 			foundSig1 = true
@@ -645,6 +663,40 @@ func TestSaveRestoreSigsAndGet_MultipleSigs(t *testing.T) {
 	if !foundSig2 {
 		t.Error("Did not find signature 2")
 	}
+}
+
+func TestSaveMeltChangeAndGetByQuote(t *testing.T) {
+	db, _ := setupTestDB(t)
+	quote := cashu.MeltRequestDB{
+		Quote: "change-quote", Request: "lnbc-change", Unit: cashu.Sat.String(), State: cashu.PENDING,
+		PaymentPreimage: "", CheckingId: "", Change: nil, Expiry: 0, SeenAt: 0,
+		Amount: 0, AmountMsat: 0, FeeReserve: 0, FeePaid: 0, Melted: false, Mpp: false,
+	}
+	outputs := []cashu.BlindedMessage{
+		{B_: mustWrappedPubkey(t, "03d56ce4e446a85bbdaa547b4ec2b073d40ff802831352b8272b7dd7a4de5a7cac"), Id: "keyset1", Amount: 0, Witness: ""},
+		{B_: mustWrappedPubkey(t, "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"), Id: "keyset2", Amount: 0, Witness: ""},
+	}
+	commitTestTx(t, db, func(tx pgx.Tx) error {
+		if err := db.SaveMeltRequest(tx, quote); err != nil {
+			return err
+		}
+		return db.SaveMeltChange(tx, outputs, quote.Quote)
+	})
+	commitTestTx(t, db, func(tx pgx.Tx) error {
+		change, err := db.GetMeltChangeByQuote(tx, quote.Quote)
+		if err != nil {
+			return err
+		}
+		if len(change) != len(outputs) {
+			t.Fatalf("got %d change outputs, want %d", len(change), len(outputs))
+		}
+		for i, got := range change {
+			if got.Quote != quote.Quote || got.Id != outputs[i].Id || got.B_.ToHex() != outputs[i].B_.ToHex() {
+				t.Errorf("change[%d] = %+v, want output %+v for quote %s", i, got, outputs[i], quote.Quote)
+			}
+		}
+		return nil
+	})
 }
 
 func setupTestDB(t *testing.T) (Postgresql, context.Context) {

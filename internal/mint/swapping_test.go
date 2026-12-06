@@ -24,11 +24,11 @@ func (s fixedKeysetSigner) GetKeysets() (signer.GetKeysetsResponse, error) {
 }
 
 func TestValidateSwapBalanceRejectsModularBypass(t *testing.T) {
-	keyset := cashu.BasicKeysetResponse{Id: "keyset", Unit: cashu.Sat.String(), InputFeePpk: 1000}                            //nolint:exhaustruct // only balance fields matter
-	mint := Mint{Signer: fixedKeysetSigner{keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{keyset}}}} //nolint:exhaustruct // only signer is reached
+	keyset := cashu.BasicKeysetResponse{Id: "keyset", Unit: cashu.Sat.String(), InputFeePpk: 1000}                            //nolint:exhaustruct_v5 // only balance fields matter
+	mint := Mint{Signer: fixedKeysetSigner{keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{keyset}}}} //nolint:exhaustruct_v5 // only signer is reached
 	request := cashu.PostSwapRequest{
-		Inputs:  cashu.Proofs{{Id: keyset.Id, Amount: 0}},                       //nolint:exhaustruct // only balance fields matter
-		Outputs: cashu.BlindedMessages{{Id: keyset.Id, Amount: math.MaxUint64}}, //nolint:exhaustruct // only balance fields matter
+		Inputs:  cashu.Proofs{{Id: keyset.Id, Amount: 0}},                       //nolint:exhaustruct_v5 // only balance fields matter
+		Outputs: cashu.BlindedMessages{{Id: keyset.Id, Amount: math.MaxUint64}}, //nolint:exhaustruct_v5 // only balance fields matter
 	}
 
 	err := mint.validateSwapBalanceAndUnits(request)
@@ -80,6 +80,23 @@ func TestExecuteSwapDoesNotRequireLightningBackend(t *testing.T) {
 		t.Fatalf("mint.Signer.GetActiveKeys(): %v", err)
 	}
 	inputs := createSpendableProofs(t, mint, activeKeys)
+	// An explicit UNSPENT row is just as spendable as an absent row.
+	stored, err := inputs[0].HashSecretToCurve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.State = cashu.PROOF_UNSPENT
+	ctx := t.Context()
+	tx, err := mint.MintDB.GetTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mint.MintDB.SaveProof(ctx, tx, []cashu.Proof{stored}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mint.MintDB.Commit(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
 	mint.LightningBackend = nil
 
 	_, err = mint.ExecuteSwap(context.Background(), cashu.PostSwapRequest{
@@ -88,6 +105,62 @@ func TestExecuteSwapDoesNotRequireLightningBackend(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("ExecuteSwap: %v", err)
+	}
+}
+
+func TestExecuteSwapRejectsMixedInputsWithoutReservingFreshProof(t *testing.T) {
+	ctx := context.Background()
+	mint := SetupMintWithLightningMockPostgres(t)
+	keys, err := mint.Signer.GetActiveKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		wantErr error
+		state   cashu.ProofState
+	}{
+		{state: cashu.PROOF_PENDING, wantErr: cashu.ErrProofPending},
+		{state: cashu.PROOF_SPENT, wantErr: cashu.ErrProofSpent},
+	} {
+		t.Run(string(tc.state), func(t *testing.T) {
+			original := cashu.PostSwapRequest{
+				Inputs: createSpendableProofs(t, mint, keys), Outputs: createMintTestBlindedMessages(t, 4, keys),
+			}
+			// Stop at the committed reservation for PENDING; finish the swap for SPENT.
+			if tc.state == cashu.PROOF_PENDING {
+				if _, err := mint.reserveSwapInputs(ctx, original); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := mint.ExecuteSwap(ctx, original); err != nil {
+				t.Fatal(err)
+			}
+
+			fresh := createSpendableProofs(t, mint, keys)
+			mixed := cashu.PostSwapRequest{
+				Inputs: append(cashu.Proofs{fresh[0]}, original.Inputs[0]), Outputs: createMintTestBlindedMessages(t, 8, keys),
+			}
+			if _, err := mint.ExecuteSwap(ctx, mixed); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("swap with %s input: got %v, want %v", tc.state, err, tc.wantErr)
+			}
+			ys, err := internalProofYs(mixed.Inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			states, err := CheckProofState(ctx, mint, ys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(states) != 2 || states[0].State != cashu.PROOF_UNSPENT || states[1].State != tc.state {
+				t.Fatalf("proof states after rejection: got %+v, want [UNSPENT %s]", states, tc.state)
+			}
+
+			// Reuse the fresh input and the exact outputs from the rejected batch.
+			mixed.Inputs[1] = createSpendableProofs(t, mint, keys)[0]
+			if _, err := mint.ExecuteSwap(ctx, mixed); err != nil {
+				t.Fatalf("valid swap after rejected batch: %v", err)
+			}
+		})
 	}
 }
 

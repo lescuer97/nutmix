@@ -185,7 +185,7 @@ func TestSignMintOutputsAndMarkIssuedPersistsIssuedState(t *testing.T) {
 		Quote:       "sign-save-quote",
 		Request:     RegtestRequest,
 		Unit:        cashu.Sat.String(),
-		State:       cashu.PENDING,
+		State:       cashu.PAID,
 		CheckingId:  "check-sign-save",
 		Expiry:      time.Now().Add(time.Minute).Unix(),
 		SeenAt:      time.Now().Unix(),
@@ -210,7 +210,12 @@ func TestSignMintOutputsAndMarkIssuedPersistsIssuedState(t *testing.T) {
 	}
 
 	outputs := createMintTestBlindedMessages(t, amount, activeKeys)
-	_, err = mint.signMintOutputsAndMarkIssued(ctx, cashu.PostMintBolt11Request{Signature: nil, Quote: mintRequest.Quote, Outputs: outputs}, mintRequest)
+	request := cashu.PostMintBolt11Request{Signature: nil, Quote: mintRequest.Quote, Outputs: outputs}
+	reserved, err := mint.reserveMintQuoteForIssuance(ctx, request)
+	if err != nil {
+		t.Fatalf("reserveMintQuoteForIssuance: %v", err)
+	}
+	_, err = mint.signMintOutputsAndMarkIssued(ctx, request, reserved)
 	if err != nil {
 		t.Fatalf("mint.signMintOutputsAndMarkIssued(ctx, request, mintRequest): %v", err)
 	}
@@ -360,6 +365,10 @@ func TestReserveMintQuoteKeepsPaidWhenOutputAlreadySigned(t *testing.T) {
 	if err = mint.MintDB.SaveMintRequest(tx, mintRequest); err != nil {
 		_ = mint.MintDB.Rollback(ctx, tx)
 		t.Fatalf("mint.MintDB.SaveMintRequest(tx, mintRequest): %v", err)
+	}
+	if err = mint.MintDB.ReserveBlindMessages(tx, outputs); err != nil {
+		_ = mint.MintDB.Rollback(ctx, tx)
+		t.Fatalf("ReserveBlindMessages: %v", err)
 	}
 	if err = mint.MintDB.SaveRestoreSigs(tx, recoverySigs); err != nil {
 		_ = mint.MintDB.Rollback(ctx, tx)
@@ -687,7 +696,7 @@ func TestExecuteMeltRejectsStrikeBeforeReservingInputs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mint.Signer.GetActiveKeys(): %v", err)
 	}
-	quote := cashu.MeltRequestDB{ //nolint:exhaustruct // Only persisted rejection fields are relevant.
+	quote := cashu.MeltRequestDB{ //nolint:exhaustruct_v5 // Only persisted rejection fields are relevant.
 		Amount: 2, Quote: "strike-eol-melt", Request: RegtestRequest,
 		Unit: cashu.Sat.String(), Expiry: time.Now().Add(time.Minute).Unix(),
 		FeeReserve: 1, State: cashu.UNPAID, CheckingId: "legacy-checking-id",
@@ -771,17 +780,17 @@ func TestCreateMeltQuoteUsesBackendAmountToSend(t *testing.T) {
 func TestCreateMeltQuoteRejectsFeeReserveOverflow(t *testing.T) {
 	mint := SetupMintWithLightningMockPostgres(t)
 	mint.LightningBackend = quoteAmountBackend{
-		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct // embedded test backend only needs network and errors
+		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct_v5 // embedded test backend only needs network and errors
 			Network:         *mint.LightningBackend.GetNetwork(),
 			UnpurposeErrors: []lightning.FakeWalletError{},
 		},
-		feesResponse: lightning.FeesResponse{ //nolint:exhaustruct // checking ID is irrelevant before overflow rejection
+		feesResponse: lightning.FeesResponse{ //nolint:exhaustruct_v5 // checking ID is irrelevant before overflow rejection
 			Fees:         cashu.NewAmount(cashu.Sat, math.MaxUint64),
 			AmountToSend: cashu.NewAmount(cashu.Sat, 1),
 		},
 	}
 
-	_, err := mint.CreateMeltQuote(context.Background(), cashu.PostMeltQuoteBolt11Request{ //nolint:exhaustruct // options are irrelevant
+	_, err := mint.CreateMeltQuote(context.Background(), cashu.PostMeltQuoteBolt11Request{ //nolint:exhaustruct_v5 // options are irrelevant
 		Request: RegtestRequest,
 		Unit:    cashu.Sat.String(),
 	}, Bolt11)
@@ -807,7 +816,7 @@ func TestSignMintOutputsAndMarkIssuedSendsMintEvent(t *testing.T) {
 		Quote:       "mint-event-quote",
 		Request:     RegtestRequest,
 		Unit:        cashu.Sat.String(),
-		State:       cashu.PENDING,
+		State:       cashu.PAID,
 		CheckingId:  "mint-event-check",
 		Expiry:      time.Now().Add(time.Minute).Unix(),
 		SeenAt:      time.Now().Unix(),
@@ -835,7 +844,12 @@ func TestSignMintOutputsAndMarkIssuedSendsMintEvent(t *testing.T) {
 	mint.Observer.AddMintWatch(mintRequest.Quote, MintQuoteChannel{SubId: "mint-event", Channel: mintChan})
 
 	outputs := createMintTestBlindedMessages(t, amount, activeKeys)
-	_, err = mint.signMintOutputsAndMarkIssued(ctx, cashu.PostMintBolt11Request{Signature: nil, Quote: mintRequest.Quote, Outputs: outputs}, mintRequest)
+	request := cashu.PostMintBolt11Request{Signature: nil, Quote: mintRequest.Quote, Outputs: outputs}
+	reserved, err := mint.reserveMintQuoteForIssuance(ctx, request)
+	if err != nil {
+		t.Fatalf("reserveMintQuoteForIssuance: %v", err)
+	}
+	_, err = mint.signMintOutputsAndMarkIssued(ctx, request, reserved)
 	if err != nil {
 		t.Fatalf("mint.signMintOutputsAndMarkIssued(ctx, request, mintRequest): %v", err)
 	}
