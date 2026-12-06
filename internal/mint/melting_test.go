@@ -20,18 +20,18 @@ import (
 )
 
 func TestValidateBolt11MeltInputsRejectsAggregateOverflow(t *testing.T) {
-	mint := Mint{}                                                                                      //nolint:exhaustruct // overflow is rejected before dependencies are used
-	request := cashu.PostMeltBolt11Request{Inputs: cashu.Proofs{{Amount: math.MaxUint64}, {Amount: 1}}} //nolint:exhaustruct // only inputs matter
+	mint := Mint{}                                                                                      //nolint:exhaustruct_v5 // overflow is rejected before dependencies are used
+	request := cashu.PostMeltBolt11Request{Inputs: cashu.Proofs{{Amount: math.MaxUint64}, {Amount: 1}}} //nolint:exhaustruct_v5 // only inputs matter
 
-	_, err := mint.validateBolt11MeltInputs(request, cashu.MeltRequestDB{}) //nolint:exhaustruct // quote is unused before rejection
+	_, err := mint.validateBolt11MeltInputs(request, cashu.MeltRequestDB{}) //nolint:exhaustruct_v5 // quote is unused before rejection
 	if !errors.Is(err, cashu.ErrNotEnoughtProofs) || !errors.Is(err, cashu.ErrAmountOverflow) {
 		t.Fatalf("validateBolt11MeltInputs() error = %v, want insufficient proofs amount overflow", err)
 	}
 }
 
 func TestValidateBolt11MeltInputsExpiredQuoteErrors(t *testing.T) {
-	mint := Mint{}                           //nolint:exhaustruct // quote state errors are returned before dependencies are used
-	request := cashu.PostMeltBolt11Request{} //nolint:exhaustruct // empty inputs confirm state errors take precedence
+	mint := Mint{}                           //nolint:exhaustruct_v5 // quote state errors are returned before dependencies are used
+	request := cashu.PostMeltBolt11Request{} //nolint:exhaustruct_v5 // empty inputs confirm state errors take precedence
 	expiredAt := time.Now().Unix() - 1
 
 	for _, test := range []struct {
@@ -41,17 +41,17 @@ func TestValidateBolt11MeltInputsExpiredQuoteErrors(t *testing.T) {
 	}{
 		{
 			name:  "expired before inputs",
-			quote: cashu.MeltRequestDB{Expiry: expiredAt}, //nolint:exhaustruct
+			quote: cashu.MeltRequestDB{Expiry: expiredAt}, //nolint:exhaustruct_v5
 			want:  cashu.ErrQuoteExpired,
 		},
 		{
 			name:  "pending",
-			quote: cashu.MeltRequestDB{Expiry: expiredAt, State: cashu.PENDING}, //nolint:exhaustruct
+			quote: cashu.MeltRequestDB{Expiry: expiredAt, State: cashu.PENDING}, //nolint:exhaustruct_v5
 			want:  cashu.ErrQuoteIsPending,
 		},
 		{
 			name:  "paid",
-			quote: cashu.MeltRequestDB{Expiry: expiredAt, Melted: true}, //nolint:exhaustruct
+			quote: cashu.MeltRequestDB{Expiry: expiredAt, Melted: true}, //nolint:exhaustruct_v5
 			want:  cashu.ErrMeltAlreadyPaid,
 		},
 	} {
@@ -65,10 +65,10 @@ func TestValidateBolt11MeltInputsExpiredQuoteErrors(t *testing.T) {
 }
 
 func TestReserveMeltInputsRejectsExpiredReloadedQuote(t *testing.T) {
-	quote := cashu.MeltRequestDB{Quote: "expired-quote", Expiry: time.Now().Unix() - 1} //nolint:exhaustruct // only lookup and expiry matter
-	db := &mockdb.MockDB{MeltRequest: []cashu.MeltRequestDB{quote}}                     //nolint:exhaustruct
-	mint := Mint{MintDB: db}                                                            //nolint:exhaustruct // expiry is rejected before proof dependencies are used
-	request := cashu.PostMeltBolt11Request{Quote: quote.Quote}                          //nolint:exhaustruct // no proofs are processed after rejection
+	quote := cashu.MeltRequestDB{Quote: "expired-quote", Expiry: time.Now().Unix() - 1} //nolint:exhaustruct_v5 // only lookup and expiry matter
+	db := &mockdb.MockDB{MeltRequest: []cashu.MeltRequestDB{quote}}                     //nolint:exhaustruct_v5
+	mint := Mint{MintDB: db}                                                            //nolint:exhaustruct_v5 // expiry is rejected before proof dependencies are used
+	request := cashu.PostMeltBolt11Request{Quote: quote.Quote}                          //nolint:exhaustruct_v5 // no proofs are processed after rejection
 
 	_, err := mint.reserveMeltInputsAndMarkPending(context.Background(), request)
 	if !errors.Is(err, cashu.ErrQuoteExpired) {
@@ -80,10 +80,10 @@ func TestReserveMeltInputsRejectsExpiredReloadedQuote(t *testing.T) {
 }
 
 func TestValidateBolt11MeltInputsRejectsRequiredTotalOverflow(t *testing.T) {
-	keyset := cashu.BasicKeysetResponse{Id: "keyset", Unit: cashu.Sat.String()}                                               //nolint:exhaustruct // only ID and unit matter
-	mint := Mint{Signer: fixedKeysetSigner{keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{keyset}}}} //nolint:exhaustruct // only signer is reached
-	request := cashu.PostMeltBolt11Request{Inputs: cashu.Proofs{{Id: keyset.Id, Amount: math.MaxUint64}}}                     //nolint:exhaustruct // only inputs matter
-	quote := cashu.MeltRequestDB{Amount: math.MaxUint64, FeeReserve: 1}                                                       //nolint:exhaustruct // only required totals matter
+	keyset := cashu.BasicKeysetResponse{Id: "keyset", Unit: cashu.Sat.String()}                                               //nolint:exhaustruct_v5 // only ID and unit matter
+	mint := Mint{Signer: fixedKeysetSigner{keysets: signer.GetKeysetsResponse{Keysets: []cashu.BasicKeysetResponse{keyset}}}} //nolint:exhaustruct_v5 // only signer is reached
+	request := cashu.PostMeltBolt11Request{Inputs: cashu.Proofs{{Id: keyset.Id, Amount: math.MaxUint64}}}                     //nolint:exhaustruct_v5 // only inputs matter
+	quote := cashu.MeltRequestDB{Amount: math.MaxUint64, FeeReserve: 1}                                                       //nolint:exhaustruct_v5 // only required totals matter
 
 	_, err := mint.validateBolt11MeltInputs(request, quote)
 	if !errors.Is(err, cashu.ErrNotEnoughtProofs) || !errors.Is(err, cashu.ErrAmountOverflow) {
@@ -122,7 +122,7 @@ func makeAmountlessRegtestInvoice(t *testing.T) string {
 }
 
 func TestValidateBolt11MeltQuoteRejectsAmountlessInvoice(t *testing.T) {
-	mint := Mint{ //nolint:exhaustruct // test only needs the LightningBackend; Config has 30+ fields
+	mint := Mint{ //nolint:exhaustruct_v5 // test only needs the LightningBackend; Config has 30+ fields
 		LightningBackend: lightning.FakeWallet{UnpurposeErrors: nil, Network: chaincfg.RegressionNetParams, InvoiceFee: 0, NodeStatus: lightning.ONLINE_STATUS},
 	}
 
@@ -142,12 +142,12 @@ func TestValidateBolt11MeltQuoteRejectsAmountlessInvoice(t *testing.T) {
 }
 
 func TestReconcilePendingMeltQuotesIgnoresStrikeEndOfLife(t *testing.T) {
-	quote := cashu.MeltRequestDB{ //nolint:exhaustruct // Only reconciliation fields are relevant.
+	quote := cashu.MeltRequestDB{ //nolint:exhaustruct_v5 // Only reconciliation fields are relevant.
 		Quote: "legacy-pending", Request: RegtestRequest, State: cashu.PENDING,
 		Unit: cashu.Sat.String(), CheckingId: "legacy-checking-id",
 	}
-	db := &mockdb.MockDB{MeltRequest: []cashu.MeltRequestDB{quote}}                                     //nolint:exhaustruct
-	mint := Mint{MintDB: db, LightningBackend: lightning.Strike{Network: chaincfg.RegressionNetParams}} //nolint:exhaustruct
+	db := &mockdb.MockDB{MeltRequest: []cashu.MeltRequestDB{quote}}                                     //nolint:exhaustruct_v5
+	mint := Mint{MintDB: db, LightningBackend: lightning.Strike{Network: chaincfg.RegressionNetParams}} //nolint:exhaustruct_v5
 
 	if err := mint.ReconcilePendingMeltQuotes(); err != nil {
 		t.Fatalf("ReconcilePendingMeltQuotes: %v", err)
@@ -229,7 +229,7 @@ func setupPendingMeltWithChange(t *testing.T, mint *Mint, quoteId string, quoteA
 	if err := mint.MintDB.SaveMeltRequest(tx, meltQuote); err != nil {
 		t.Fatalf("SaveMeltRequest: %v", err)
 	}
-	if err := mint.MintDB.SaveProof(tx, proofs); err != nil {
+	if err := mint.MintDB.SaveProof(ctx, tx, proofs); err != nil {
 		t.Fatalf("SaveProof: %v", err)
 	}
 	if err := mint.MintDB.SaveMeltChange(tx, blanks, quoteId); err != nil {
@@ -246,7 +246,7 @@ func TestRefreshMeltQuoteReturnsChangeOnSettle(t *testing.T) {
 	mint := SetupMintWithLightningMockPostgres(t)
 
 	// 15 sats of proofs, 2 sat invoice, 10 sat fake fee -> overpaid = 3 -> change [1, 2]
-	blankKeys := setupPendingMeltWithChange(t, mint, "quote-change-ok", 2, []uint64{8, 4, 2, 1}, 2)
+	blankKeys := setupPendingMeltWithChange(t, mint, "quote-change-ok", 2, []uint64{8, 4, 2, 1}, 3)
 
 	quote, err := mint.RefreshMeltQuoteState(context.Background(), "quote-change-ok")
 	if err != nil {
@@ -260,14 +260,11 @@ func TestRefreshMeltQuoteReturnsChangeOnSettle(t *testing.T) {
 	if len(quote.Change) != 2 {
 		t.Fatalf("expected 2 change signatures, got: %d", len(quote.Change))
 	}
-	// ponytail: row order from melt_change_message is not guaranteed (no ordinal
-	// column) — assert the multiset of amounts, not positions.
-	changeAmounts := map[uint64]bool{quote.Change[0].Amount: true, quote.Change[1].Amount: true}
-	if !changeAmounts[1] || !changeAmounts[2] {
-		t.Errorf("change amounts should be {1, 2}, got: [%d %d]", quote.Change[0].Amount, quote.Change[1].Amount)
+	if quote.Change[0].Amount != 1 || quote.Change[1].Amount != 2 {
+		t.Fatalf("expected change amounts [1 2], got [%d %d]", quote.Change[0].Amount, quote.Change[1].Amount)
 	}
 
-	// signatures must have been persisted for both blank outputs
+	// The signed prefix is recoverable; the excess blank remains referenced but unused.
 	ctx := context.Background()
 	tx, err := mint.MintDB.GetTx(ctx)
 	if err != nil {
@@ -279,16 +276,61 @@ func TestRefreshMeltQuoteReturnsChangeOnSettle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRestoreSigsFromBlindedMessages: %v", err)
 	}
-	if len(restoreSigs) != 2 {
-		t.Errorf("expected restore sigs for both blank outputs, got: %d", len(restoreSigs))
+	if len(restoreSigs) != len(quote.Change) {
+		t.Fatalf("expected %d recoverable signatures, got %d", len(quote.Change), len(restoreSigs))
+	}
+	byOutput := make(map[string]cashu.RecoverSigDB)
+	for _, sig := range restoreSigs {
+		byOutput[sig.B_.ToHex()] = sig
+	}
+	for i, want := range quote.Change {
+		got, ok := byOutput[blankKeys[i].ToHex()]
+		if !ok || got.Amount != want.Amount || got.C_.ToHex() != want.C_.ToHex() {
+			t.Fatalf("recovery signature for blank %d does not match returned change", i)
+		}
 	}
 
 	remainingChange, err := mint.MintDB.GetMeltChangeByQuote(tx, "quote-change-ok")
 	if err != nil {
 		t.Fatalf("GetMeltChangeByQuote: %v", err)
 	}
-	if len(remainingChange) != 0 {
-		t.Errorf("change messages should be deleted after signing, got: %d", len(remainingChange))
+	if len(remainingChange) != len(blankKeys) {
+		t.Fatalf("expected %d retained blanks, got %d", len(blankKeys), len(remainingChange))
+	}
+	for i, blank := range remainingChange {
+		if blank.B_.ToHex() != blankKeys[i].ToHex() || blank.Quote != quote.Quote {
+			t.Fatalf("change reference %d = %+v, want %s on quote %s", i, blank, blankKeys[i], quote.Quote)
+		}
+	}
+	var state string
+	if err := tx.QueryRow(ctx, `SELECT state FROM blind_messages WHERE "B_" = $1`, blankKeys[2]).Scan(&state); err != nil || state != "UNUSED" {
+		t.Fatalf("excess blank state = %q, err = %v; want UNUSED", state, err)
+	}
+}
+
+func TestRefreshMeltQuoteReleasesBlanksOnFailure(t *testing.T) {
+	mint := SetupMintWithLightningMockPostgres(t)
+	mint.LightningBackend = lightning.FakeWallet{Network: *mint.LightningBackend.GetNetwork(), NodeStatus: lightning.ONLINE_STATUS, InvoiceFee: 0, UnpurposeErrors: []lightning.FakeWalletError{lightning.FailQueryFailed}}
+	const id = "quote-release"
+	keys := setupPendingMeltWithChange(t, mint, id, 2, []uint64{8}, 2)
+	ctx := context.Background()
+	quote, err := mint.RefreshMeltQuoteState(ctx, id)
+	if err != nil || quote.State != cashu.UNPAID {
+		t.Fatalf("failed payment: state = %s, err = %v", quote.State, err)
+	}
+	tx, err := mint.MintDB.GetTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mint.MintDB.Rollback(ctx, tx) }()
+	var cleared bool
+	if err := tx.QueryRow(ctx, `SELECT output_b_refs IS NULL FROM melt_request WHERE quote = $1`, id).Scan(&cleared); err != nil || !cleared {
+		t.Fatalf("references cleared = %v, err = %v", cleared, err)
+	}
+	for _, key := range keys {
+		if err := mint.MintDB.ReserveBlindMessages(tx, []cashu.BlindedMessage{{Id: testSatKeysetId, B_: key, Amount: 1, Witness: ""}}); err != nil {
+			t.Fatalf("released blank cannot be reserved again: %v", err)
+		}
 	}
 }
 

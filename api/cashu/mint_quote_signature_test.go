@@ -18,8 +18,8 @@ var nut20MintQuoteVector embed.FS
 func TestMintQuoteSignatureMessage(t *testing.T) {
 	pubkey := secp256k1.PrivKeyFromBytes([]byte{1}).PubKey()
 	outputs := BlindedMessages{
-		{Amount: 0, B_: WrappedPublicKey{PublicKey: pubkey}},   //nolint:exhaustruct // Id and Witness are irrelevant to the signed message.
-		{Amount: 256, B_: WrappedPublicKey{PublicKey: pubkey}}, //nolint:exhaustruct // Id and Witness are irrelevant to the signed message.
+		{Amount: 0, B_: WrappedPublicKey{PublicKey: pubkey}},   //nolint:exhaustruct_v5 // Id and Witness are irrelevant to the signed message.
+		{Amount: 256, B_: WrappedPublicKey{PublicKey: pubkey}}, //nolint:exhaustruct_v5 // Id and Witness are irrelevant to the signed message.
 	}
 	message, err := MintQuoteSignatureMessage("q", outputs)
 	if err != nil {
@@ -37,9 +37,9 @@ func TestMintQuoteSignatureMessage(t *testing.T) {
 func TestVerifyPubkeyBindsQuoteOutputsAndOrder(t *testing.T) {
 	key, _ := btcec.PrivKeyFromBytes([]byte{1})
 	point := secp256k1.PrivKeyFromBytes([]byte{2}).PubKey()
-	request := PostMintBolt11Request{Quote: "quote", Outputs: BlindedMessages{ //nolint:exhaustruct // Signature is populated after computing the signed message.
-		{Amount: 1, B_: WrappedPublicKey{PublicKey: point}},          //nolint:exhaustruct // Id and Witness do not affect signature verification.
-		{Amount: 256, B_: WrappedPublicKey{PublicKey: key.PubKey()}}, //nolint:exhaustruct // Id and Witness do not affect signature verification.
+	request := PostMintBolt11Request{Quote: "quote", Outputs: BlindedMessages{ //nolint:exhaustruct_v5 // Signature is populated after computing the signed message.
+		{Amount: 1, B_: WrappedPublicKey{PublicKey: point}},          //nolint:exhaustruct_v5 // Id and Witness do not affect signature verification.
+		{Amount: 256, B_: WrappedPublicKey{PublicKey: key.PubKey()}}, //nolint:exhaustruct_v5 // Id and Witness do not affect signature verification.
 	}}
 	message, err := MintQuoteSignatureMessage(request.Quote, request.Outputs)
 	if err != nil {
@@ -81,7 +81,7 @@ func TestVerifyPubkeyBindsQuoteOutputsAndOrder(t *testing.T) {
 }
 
 func TestMintQuoteSignatureMessageRejectsNilBlindedPoint(t *testing.T) {
-	if _, err := MintQuoteSignatureMessage("quote", BlindedMessages{{Amount: 1}}); err != ErrInvalidBlindMessage { //nolint:exhaustruct // Missing point is the invalid input under test.
+	if _, err := MintQuoteSignatureMessage("quote", BlindedMessages{{Amount: 1}}); err != ErrInvalidBlindMessage { //nolint:exhaustruct_v5 // Missing point is the invalid input under test.
 		t.Fatalf("expected ErrInvalidBlindMessage, got %v", err)
 	}
 }

@@ -1,4 +1,4 @@
-//nolint:exhaustruct,contextcheck
+//nolint:exhaustruct_v5,contextcheck
 package postgresql
 
 import (
@@ -59,7 +59,7 @@ func saveSeedWithFee(t *testing.T, ctx context.Context, db Postgresql, id, unit 
 		t.Fatalf("GetTx: %v", err)
 	}
 	defer func() { _ = db.Rollback(ctx, tx) }()
-	//nolint:contextcheck,exhaustruct // helper inserts minimal seed fixture shape
+	//nolint:contextcheck,exhaustruct_v5 // helper inserts minimal seed fixture shape
 	if err := db.SaveNewSeed(tx, cashu.Seed{Active: true, CreatedAt: 1, Unit: unit, Id: id, Version: 1, InputFeePpk: inputFeePpk, DerivationPath: "m/0", Amounts: []uint64{1}, Legacy: false}); err != nil {
 		t.Fatalf("SaveNewSeed: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestGetLatestStatsSnapshotSeesLatestCommittedRow(t *testing.T) {
 func TestGetLatestStatsSnapshotRoundTripsJSONBSummaries(t *testing.T) {
 	ctx := context.Background()
 	db := setupTestDatabase(t, ctx)
-	//nolint:exhaustruct // test only sets fields relevant to round-trip assertions
+	//nolint:exhaustruct_v5 // test only sets fields relevant to round-trip assertions
 	expected := database.StatsSnapshot{
 		StartDate:        0,
 		EndDate:          10,
@@ -309,10 +309,10 @@ func TestGetBlindSigStatsRowsUsesInclusiveRangeAndReturnsResolvedUnits(t *testin
 	ctx := context.Background()
 	db := setupTestDatabase(t, ctx)
 	saveSeed(t, ctx, db, "blind-keyset", "sat")
-	if _, err := db.pool.Exec(ctx, `INSERT INTO recovery_signature (id, amount, "B_", "C_", created_at, dleq_e, dleq_s) VALUES
-		('blind-keyset', 3, decode('01','hex'), decode('02','hex'), 10, NULL, NULL),
-		('blind-keyset', 4, decode('03','hex'), decode('04','hex'), 20, NULL, NULL)`); err != nil {
-		t.Fatalf("insert recovery_signature: %v", err)
+	if _, err := db.pool.Exec(ctx, `INSERT INTO blind_signatures (id, amount, "C_", created_at, state) VALUES
+		('blind-keyset', 3, decode('02','hex'), 10, 'SIGNED'),
+		('blind-keyset', 4, decode('04','hex'), 20, 'SIGNED')`); err != nil {
+		t.Fatalf("insert blind_signatures: %v", err)
 	}
 	tx, err := db.GetTx(ctx)
 	if err != nil {
@@ -352,9 +352,9 @@ func TestGetProofStatsRowsExposesUnresolvedKeysetIDs(t *testing.T) {
 func TestGetBlindSigStatsRowsExposesUnresolvedKeysetIDs(t *testing.T) {
 	ctx := context.Background()
 	db := setupTestDatabase(t, ctx)
-	if _, err := db.pool.Exec(ctx, `INSERT INTO recovery_signature (id, amount, "B_", "C_", created_at, dleq_e, dleq_s)
-		VALUES ('missing-blind', 3, decode('01','hex'), decode('02','hex'), 10, NULL, NULL)`); err != nil {
-		t.Fatalf("insert recovery_signature: %v", err)
+	if _, err := db.pool.Exec(ctx, `INSERT INTO blind_signatures (id, amount, "C_", created_at, state)
+		VALUES ('missing-blind', 3, decode('02','hex'), 10, 'SIGNED')`); err != nil {
+		t.Fatalf("insert blind_signatures: %v", err)
 	}
 	tx, err := db.GetTx(ctx)
 	if err != nil {
@@ -373,7 +373,7 @@ func TestGetBlindSigStatsRowsExposesUnresolvedKeysetIDs(t *testing.T) {
 func TestInsertStatsSnapshotPersistsJSONBArraysAndNormalizesNilToEmptyArrays(t *testing.T) {
 	ctx := context.Background()
 	db := setupTestDatabase(t, ctx)
-	//nolint:exhaustruct // test only sets fields relevant to insert assertions
+	//nolint:exhaustruct_v5 // test only sets fields relevant to insert assertions
 	snapshot := database.StatsSnapshot{
 		StartDate:        0,
 		EndDate:          10,

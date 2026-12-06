@@ -30,12 +30,12 @@ func (db *authPatternConfigDB) UpdateConfig(_ pgx.Tx, config utils.Config) error
 }
 
 func TestConfigAuthPatternsRemainCanonicalWithoutRewrite(t *testing.T) {
-	config := utils.Config{ //nolint:exhaustruct // only auth endpoint configuration is relevant
+	config := utils.Config{ //nolint:exhaustruct_v5 // only auth endpoint configuration is relevant
 		MINT_REQUIRE_AUTH:         true,
 		MINT_AUTH_BLIND_AUTH_URLS: []string{"/v1/mint/*", "/v1/melt/*"},
 		MINT_AUTH_CLEAR_AUTH_URLS: []string{"/v1/mint/*", "/v1/melt/*"},
 	}
-	db := &authPatternConfigDB{config: config} //nolint:exhaustruct // other fields are observed after setup
+	db := &authPatternConfigDB{config: config} //nolint:exhaustruct_v5 // other fields are observed after setup
 	got, _, err := SetUpConfigDB(context.Background(), db)
 	if err != nil {
 		t.Fatalf("SetUpConfigDB: %v", err)
@@ -52,9 +52,9 @@ func TestConfigAuthPatternsRemainCanonicalWithoutRewrite(t *testing.T) {
 }
 
 func TestConfigAuthPatternsRejectUnsupportedRegex(t *testing.T) {
-	db := &authPatternConfigDB{config: utils.Config{ //nolint:exhaustruct // only auth endpoint configuration is relevant
+	db := &authPatternConfigDB{config: utils.Config{ //nolint:exhaustruct_v5 // only auth endpoint configuration is relevant
 		MINT_REQUIRE_AUTH: true, MINT_AUTH_BLIND_AUTH_URLS: []string{"^/v1/(mint|melt)/.*"},
-	}} //nolint:exhaustruct // only config is relevant
+	}} //nolint:exhaustruct_v5 // only config is relevant
 	if _, _, err := SetUpConfigDB(context.Background(), db); err == nil {
 		t.Fatal("expected unsupported regex to fail startup config")
 	}

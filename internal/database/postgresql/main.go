@@ -322,19 +322,29 @@ func (pql Postgresql) GetProofsFromSecret(tx pgx.Tx, SecretList []string) (cashu
 	return proofList, nil
 }
 
-func (pql Postgresql) SaveProof(tx pgx.Tx, proofs []cashu.Proof) error {
-	entries := make([][]any, 0, len(proofs))
-	columns := []string{"c", "secret", "amount", "id", "y", "witness", "seen_at", "state", "quote"}
-	tableName := "proofs"
-
+func (pql Postgresql) SaveProof(ctx context.Context, tx pgx.Tx, proofs []cashu.Proof) error {
 	for _, proof := range proofs {
-		entries = append(entries, []any{proof.C, proof.Secret, proof.Amount, proof.Id, proof.Y, proof.Witness, proof.SeenAt, proof.State, proof.Quote})
-	}
-
-	_, err := tx.CopyFrom(context.Background(), pgx.Identifier{tableName}, columns, pgx.CopyFromRows(entries))
-
-	if err != nil {
-		return databaseError(fmt.Errorf("inserting to DB: %w", err))
+		tag, err := tx.Exec(ctx, `INSERT INTO proofs (c, secret, amount, id, y, witness, seen_at, state, quote)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+			ON CONFLICT (secret, y) DO UPDATE SET c = EXCLUDED.c, amount = EXCLUDED.amount,
+			id = EXCLUDED.id, witness = EXCLUDED.witness, seen_at = EXCLUDED.seen_at,
+			state = EXCLUDED.state, quote = EXCLUDED.quote
+			WHERE proofs.state = 'UNSPENT' AND EXCLUDED.state = 'PENDING'`,
+			proof.C, proof.Secret, proof.Amount, proof.Id, proof.Y, proof.Witness, proof.SeenAt, proof.State, proof.Quote)
+		if err != nil {
+			return databaseError(err)
+		}
+		if tag.RowsAffected() == 0 {
+			// ON CONFLICT locked the row even though its WHERE clause rejected it.
+			var state cashu.ProofState
+			if err := tx.QueryRow(ctx, `SELECT state FROM proofs WHERE secret = $1 AND y = $2`, proof.Secret, proof.Y).Scan(&state); err != nil {
+				return databaseError(err)
+			}
+			if state == cashu.PROOF_PENDING {
+				return cashu.ErrProofPending
+			}
+			return cashu.ErrProofSpent
+		}
 	}
 	return nil
 }
@@ -457,12 +467,14 @@ func privateKeysToDleq(s_key []byte, e_key []byte, sig *cashu.RecoverSigDB) {
 func (pql Postgresql) GetRestoreSigsFromBlindedMessages(tx pgx.Tx, B_ []cashu.WrappedPublicKey) ([]cashu.RecoverSigDB, error) {
 	signaturesList := make([]cashu.RecoverSigDB, 0)
 
-	rows, err := tx.Query(context.Background(), `SELECT id, amount, "C_", "B_", created_at, dleq_e, dleq_s FROM recovery_signature WHERE "B_" = ANY($1)`, B_)
+	rows, err := tx.Query(context.Background(), `SELECT s.id, s.amount, s."C_", m."B_", s.created_at, s.dleq_e, s.dleq_s
+			FROM blind_messages m JOIN blind_signatures s ON s."C_" = m.blind_sig_id
+			WHERE m."B_" = ANY($1) AND m.state = 'SIGNED' AND s.state = 'SIGNED'`, B_)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return signaturesList, nil
 		}
-		return signaturesList, databaseError(fmt.Errorf("error checking for recovery_signature: %w", err))
+		return signaturesList, databaseError(fmt.Errorf("error reading signed blind messages: %w", err))
 	}
 	defer rows.Close()
 
@@ -483,17 +495,13 @@ func (pql Postgresql) GetRestoreSigsFromBlindedMessages(tx pgx.Tx, B_ []cashu.Wr
 		signatures = append(signatures, sig)
 	}
 
-	signaturesList = signatures
-
-	return signaturesList, nil
+	if err := rows.Err(); err != nil {
+		return nil, databaseError(fmt.Errorf("read restore signatures: %w", err))
+	}
+	return signatures, nil
 }
 
 func (pql Postgresql) SaveRestoreSigs(tx pgx.Tx, recover_sigs []cashu.RecoverSigDB) error {
-	entries := make([][]any, 0, len(recover_sigs))
-	columns := []string{"id", "amount", "B_", "C_", "created_at", "dleq_e", "dleq_s"}
-	tableName := "recovery_signature"
-	tries := 0
-
 	for _, sig := range recover_sigs {
 		var dleq_e_bytes, dleq_s_bytes []byte
 		if sig.Dleq != nil {
@@ -502,22 +510,20 @@ func (pql Postgresql) SaveRestoreSigs(tx pgx.Tx, recover_sigs []cashu.RecoverSig
 			dleq_e_bytes = dleq_e[:]
 			dleq_s_bytes = dleq_s[:]
 		}
-		entries = append(entries, []any{sig.Id, sig.Amount, sig.B_, sig.C_, sig.CreatedAt, dleq_e_bytes, dleq_s_bytes})
-	}
-
-	for {
-		tries += 1
-		_, err := tx.CopyFrom(context.Background(), pgx.Identifier{tableName}, columns, pgx.CopyFromRows(entries))
-
-		switch {
-		case err != nil && tries < 3:
-			continue
-		case err != nil && tries >= 3:
-			return databaseError(fmt.Errorf("inserting to DB: %w", err))
-		case err == nil:
-			return nil
+		tag, err := tx.Exec(context.Background(), `WITH signed AS (
+			UPDATE blind_messages SET state = 'SIGNED', blind_sig_id = $1, amount = $4
+			WHERE "B_" = $2 AND id = $3 AND state = 'PENDING'
+			AND (amount IS NULL OR amount = $4) RETURNING id
+		) INSERT INTO blind_signatures ("C_", id, amount, created_at, dleq_e, dleq_s, state)
+		SELECT $1, id, $4, $5, $6, $7, 'SIGNED' FROM signed`, sig.C_, sig.B_, sig.Id, sig.Amount, sig.CreatedAt, dleq_e_bytes, dleq_s_bytes)
+		if err != nil {
+			return databaseError(fmt.Errorf("save restore signature: %w", err))
+		}
+		if tag.RowsAffected() != 1 {
+			return databaseError(fmt.Errorf("no matching pending reservation for %s in keyset %s with amount %d", sig.B_, sig.Id, sig.Amount))
 		}
 	}
+	return nil
 }
 
 func (pql Postgresql) Close() {

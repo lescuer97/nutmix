@@ -695,27 +695,18 @@ func (a *Amount) To(toUnit Unit) error {
 	if a.Unit == toUnit {
 		return nil
 	}
-	switch toUnit {
-	case Msat:
-		if a.Unit == Sat {
-			if a.Amount > math.MaxUint64/1000 {
-				return ErrAmountOverflow
-			}
-			a.Unit = toUnit
-			a.Amount = a.Amount * 1000
-			return nil
+	switch {
+	case a.Unit == Sat && toUnit == Msat:
+		if a.Amount > math.MaxUint64/1000 {
+			return ErrAmountOverflow
 		}
-	case Sat:
-		if a.Unit == Msat {
-			a.Unit = toUnit
-			amount := float64(a.Amount) / 1000
-			amount = math.Floor(amount)
-			a.Amount = uint64(amount)
-			return nil
-		}
+		a.Amount *= 1000
+	case a.Unit == Msat && toUnit == Sat:
+		a.Amount /= 1000
 	default:
 		return ErrCouldNotConvertUnit
 	}
+	a.Unit = toUnit
 	return nil
 }
 func (a *Amount) ToFloatString() (string, error) {

@@ -44,6 +44,34 @@ If you have this correctly setup it should be as easy as running a simple docker
 docker compose up -d 
 ```
 
+### Upgrading from schema 42 to 43: reconcile pending melts first
+
+The legacy `melt_change_message` table did not record output order. Migration 43 refuses to guess that order for a pending melt with multiple change outputs. Pending melts with zero or one output do not need to be drained for this check.
+
+Pause new melt submissions on every instance, but keep the old mint and its Lightning backend available for quote-status checks. From the repository root, run the [read-only legacy change preflight](internal/database/goose/legacy_change_preflight.sql) on **schema 42**:
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f internal/database/goose/legacy_change_preflight.sql
+```
+
+Handle each reported quote according to its `category`:
+
+- **`pending_multiple_outputs`:** Request `GET /v1/melt/quote/bolt11/<quote>` on the old mint to reconcile the **original** payment. Do not submit another payment. If the outcome is unknown or still pending, wait. After settlement or definitive failure, rerun the preflight: settlement with zero change can leave blank outputs behind even though the quote is now `PAID`.
+- **`nonpending_change`:** A quote state alone is not evidence that a blank is disposable. For the known `PAID`/zero-change case, match the invoice and payment to confirmed Lightning settlement, verify that the complete input set is `SPENT`, and reconstruct the amount due using the original units and keyset fees. The inputs must exactly cover the paid principal, actual routing fee (not the fee reserve), and mint input fee. Verify no change was owed or issued and no `recovery_signature` references any candidate `B_`. If evidence is incomplete, a signature exists, or the state is unexpected (including `NULL`), stop and investigate. For `UNPAID`, require evidence of definitive failure of the original attempt, released inputs, and no issued change before treating its blanks as stale.
+- **`orphan_change`:** There is no quote to poll. Retain the rows. Use a trusted schema-42 backup and payment records to recover the original quote and its proof/settlement history in an isolated copy. If the association or outcome cannot be established, **delay the upgrade**. Do not invent a quote, mark it paid, or infer that no change is owed from the missing row.
+
+**Removing verified stale blanks on schema 42:** Stop all writers, take a restorable backup, and export the exact candidate rows and reconciliation evidence. In one transaction, lock `melt_request`, `melt_change_message`, `proofs`, and `recovery_signature` against writes; recheck the evidence and delete **only** the reviewed `melt_change_message` rows, matching both the quote and exact `B_` values. Use `RETURNING` to compare the deleted rows with the export before committing; roll back on any mismatch. Do not delete proofs, signatures, or quote history. This is not a blanket cleanup for nonpending or orphan rows.
+
+With writers stopped, rerun the preflight. An empty result clears the legacy melt-change checks, not every migration check. Migration 43 rechecks the data under lock and aborts without changing it if a blocker remains.
+
+### Downgrading from schema 43 to 42
+
+**Treat migration 43 as irreversible for deployment planning.** Goose supports a downgrade only while schema 42 can represent the **current** issuance data without loss. Normal operation can close that window: for example, schema 42 cannot record a mint quote’s output references, an `UNUSED` change output, or a blind message’s witness.
+
+`recovery_signature` and `melt_change_message` are read-only snapshots taken at upgrade, not live copies. A successful downgrade rebuilds them from current issuance data. If a downgrade check or the rebuild fails, the transaction rolls back: schema 43 stays active and both archives remain read-only.
+
+For an emergency rollback, stop writers and test the downgrade on a copy of the current database before deploying the old binary. If it is refused, keep schema 43 and use a compatible binary. Do not remove the guards, discard rows, or switch the old mint to the archives. Restoring a pre-upgrade backup is disaster recovery, not a downgrade: it omits later issuance and proof spends and does not undo Lightning payments.
+
 ## Setting up a remote signer.
 
 Right now there are two remote signer implementations. 

@@ -199,6 +199,8 @@ func (m *MockDB) GetMeltStatsRows(ctx context.Context, tx pgx.Tx, startDate, end
 }
 
 func (m *MockDB) GetProofStatsRows(ctx context.Context, tx pgx.Tx, startDate, endDate int64) ([]database.KeysetStatsRow, error) {
+	m.proofsMu.Lock()
+	defer m.proofsMu.Unlock()
 	rows := make([]database.KeysetStatsRow, 0)
 	for _, proof := range m.Proofs {
 		if proof.SeenAt < startDate || proof.SeenAt > endDate || proof.State != cashu.PROOF_SPENT {
@@ -235,6 +237,8 @@ func (m *MockDB) GetBlindSigStatsRows(ctx context.Context, tx pgx.Tx, startDate,
 }
 
 func (m *MockDB) GetStatsFeeRows(ctx context.Context, tx pgx.Tx, startDate, endDate int64) ([]database.KeysetFeeRow, error) {
+	m.proofsMu.Lock()
+	defer m.proofsMu.Unlock()
 	if m.ReturnError != 0 {
 		return nil, database.ErrDB
 	}

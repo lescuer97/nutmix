@@ -24,7 +24,7 @@ type catComplianceDB struct {
 }
 
 func (db *catComplianceDB) GetAuthUser(_ pgx.Tx, sub string) (database.AuthUser, error) {
-	return database.AuthUser{Sub: sub}, nil //nolint:exhaustruct
+	return database.AuthUser{Sub: sub}, nil //nolint:exhaustruct_v5
 }
 
 func (*catComplianceDB) MakeAuthUser(_ pgx.Tx, _ database.AuthUser) error { return nil }
@@ -62,12 +62,12 @@ func TestCATClaimsCompliance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	//nolint:exhaustruct
+	//nolint:exhaustruct_v5
 	m := &Mint{
 		OICDClient: provider,
-		MintDB:     &catComplianceDB{MockDB: &mockdb.MockDB{}}, //nolint:exhaustruct
+		MintDB:     &catComplianceDB{MockDB: &mockdb.MockDB{}}, //nolint:exhaustruct_v5
 		MintPubkey: "mintkey",
-		Config:     utils.Config{MINT_AUTH_OICD_CLIENT_ID: "client"}, //nolint:exhaustruct
+		Config:     utils.Config{MINT_AUTH_OICD_CLIENT_ID: "client"}, //nolint:exhaustruct_v5
 	}
 
 	wrongKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -82,15 +82,15 @@ func TestCATClaimsCompliance(t *testing.T) {
 		key     *rsa.PrivateKey
 		wantErr bool
 	}{
-		{name: "absent audience accepted", claims: jwt.MapClaims{"sub": "user"}},                                                                          //nolint:exhaustruct
-		{name: "client audience accepted", claims: jwt.MapClaims{"sub": "user", "aud": "client"}},                                                         //nolint:exhaustruct
-		{name: "mint audience accepted", claims: jwt.MapClaims{"sub": "user", "aud": "mintkey"}},                                                          //nolint:exhaustruct
-		{name: "multiple audiences including mint accepted", claims: jwt.MapClaims{"sub": "user", "aud": []string{"other", "mintkey"}}},                   //nolint:exhaustruct
-		{name: "wrong audience rejected", claims: jwt.MapClaims{"sub": "user", "aud": "other"}, wantErr: true},                                            //nolint:exhaustruct
-		{name: "missing subject rejected", claims: jwt.MapClaims{"aud": "mintkey"}, wantErr: true},                                                        //nolint:exhaustruct
-		{name: "empty subject rejected", claims: jwt.MapClaims{"sub": "", "aud": "mintkey"}, wantErr: true},                                               //nolint:exhaustruct
-		{name: "expired token rejected", claims: jwt.MapClaims{"sub": "user", "exp": time.Now().Add(-time.Hour).Unix(), "aud": "mintkey"}, wantErr: true}, //nolint:exhaustruct
-		{name: "wrong issuer rejected", claims: jwt.MapClaims{"iss": "https://wrong.example", "sub": "user", "aud": "mintkey"}, wantErr: true},            //nolint:exhaustruct
+		{name: "absent audience accepted", claims: jwt.MapClaims{"sub": "user"}},                                                                          //nolint:exhaustruct_v5
+		{name: "client audience accepted", claims: jwt.MapClaims{"sub": "user", "aud": "client"}},                                                         //nolint:exhaustruct_v5
+		{name: "mint audience accepted", claims: jwt.MapClaims{"sub": "user", "aud": "mintkey"}},                                                          //nolint:exhaustruct_v5
+		{name: "multiple audiences including mint accepted", claims: jwt.MapClaims{"sub": "user", "aud": []string{"other", "mintkey"}}},                   //nolint:exhaustruct_v5
+		{name: "wrong audience rejected", claims: jwt.MapClaims{"sub": "user", "aud": "other"}, wantErr: true},                                            //nolint:exhaustruct_v5
+		{name: "missing subject rejected", claims: jwt.MapClaims{"aud": "mintkey"}, wantErr: true},                                                        //nolint:exhaustruct_v5
+		{name: "empty subject rejected", claims: jwt.MapClaims{"sub": "", "aud": "mintkey"}, wantErr: true},                                               //nolint:exhaustruct_v5
+		{name: "expired token rejected", claims: jwt.MapClaims{"sub": "user", "exp": time.Now().Add(-time.Hour).Unix(), "aud": "mintkey"}, wantErr: true}, //nolint:exhaustruct_v5
+		{name: "wrong issuer rejected", claims: jwt.MapClaims{"iss": "https://wrong.example", "sub": "user", "aud": "mintkey"}, wantErr: true},            //nolint:exhaustruct_v5
 		{name: "bad signature rejected", claims: jwt.MapClaims{"sub": "user", "aud": "mintkey"}, key: wrongKey, wantErr: true},
 	}
 

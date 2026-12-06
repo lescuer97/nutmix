@@ -25,10 +25,25 @@ type mintPaidEventDB struct { //nolint:govet // Test double field order is not p
 }
 
 func newMintPaidEventDB(mintQuote cashu.MintRequestDB) *mintPaidEventDB {
-	return &mintPaidEventDB{ //nolint:exhaustruct // Only the mint quote needs initialising.
+	return &mintPaidEventDB{ //nolint:exhaustruct_v5 // Only the mint quote needs initialising.
 		meltEventDB: newMeltEventDB(),
 		mintQuote:   mintQuote,
 	}
+}
+
+// Issuance ordering tests use an empty output list.
+func (db *mintPaidEventDB) ReserveBlindMessages(_ pgx.Tx, outputs []cashu.BlindedMessage) error {
+	if len(outputs) != 0 {
+		return errors.New("unexpected mint outputs")
+	}
+	return nil
+}
+
+func (db *mintPaidEventDB) SaveMintOutputRefs(_ pgx.Tx, quote string, outputs []cashu.BlindedMessage) error {
+	if quote != db.mintQuote.Quote || len(outputs) != 0 {
+		return errors.New("unexpected mint output refs")
+	}
+	return nil
 }
 
 func (db *mintPaidEventDB) GetMintRequestById(pgx.Tx, string) (cashu.MintRequestDB, error) {
@@ -38,10 +53,10 @@ func (db *mintPaidEventDB) GetMintRequestById(pgx.Tx, string) (cashu.MintRequest
 func (db *mintPaidEventDB) GetMintRequestByRequest(_ pgx.Tx, request string) (cashu.MintRequestDB, error) {
 	db.mintQuoteReads++
 	if db.mintQuoteErrAt != 0 && db.mintQuoteReads == db.mintQuoteErrAt {
-		return cashu.MintRequestDB{}, errors.New("mint request read failed") //nolint:exhaustruct // No request returned.
+		return cashu.MintRequestDB{}, errors.New("mint request read failed") //nolint:exhaustruct_v5 // No request returned.
 	}
 	if db.mintQuote.Request != request {
-		return cashu.MintRequestDB{}, pgx.ErrNoRows //nolint:exhaustruct // No matching request.
+		return cashu.MintRequestDB{}, pgx.ErrNoRows //nolint:exhaustruct_v5 // No matching request.
 	}
 	return db.mintQuote, nil
 }
@@ -61,7 +76,7 @@ func (db *mintPaidEventDB) Commit(ctx context.Context, tx pgx.Tx) error {
 
 func newMintPaidEventMintQuote(quoteId string, state cashu.ACTION_STATE) cashu.MintRequestDB {
 	amount := meltEventAmount
-	return cashu.MintRequestDB{ //nolint:exhaustruct // Only the fields exercised by the flow are set.
+	return cashu.MintRequestDB{ //nolint:exhaustruct_v5 // Only the fields exercised by the flow are set.
 		Quote:   quoteId,
 		Request: RegtestRequest,
 		Unit:    cashu.Sat.String(),
@@ -81,7 +96,7 @@ func TestMintPaidEventsReconcileEmitsPaidAfterCommit(t *testing.T) {
 
 	observer := newObserverForTest()
 	mintCh := make(chan cashu.MintRequestDB, 4)
-	observer.AddMintWatch(quote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
+	observer.AddMintWatch(quote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
 
 	emittedAtCommit := -1
 	db.onCommit = func() { emittedAtCommit = len(mintCh) }
@@ -116,7 +131,7 @@ func TestMintPaidEventsReconcileSkipsAlreadyPaid(t *testing.T) {
 
 	observer := newObserverForTest()
 	mintCh := make(chan cashu.MintRequestDB, 4)
-	observer.AddMintWatch(quoteId, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
+	observer.AddMintWatch(quoteId, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
 
 	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 
@@ -141,7 +156,7 @@ func TestMintPaidEventsReconcileNoEventWhenCommitFails(t *testing.T) {
 
 	observer := newObserverForTest()
 	mintCh := make(chan cashu.MintRequestDB, 4)
-	observer.AddMintWatch(quote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
+	observer.AddMintWatch(quote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
 
 	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
 
@@ -187,19 +202,19 @@ func TestMintPaidEventsInternalSettlementEmitsPaidWithMeltEvents(t *testing.T) {
 	proofCh := make(chan cashu.Proof, 4)
 	meltCh := make(chan cashu.MeltRequestDB, 4)
 	mintCh := make(chan cashu.MintRequestDB, 4)
-	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})       //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMeltWatch(meltQuote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMintWatch(mintQuote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
+	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})       //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
+	observer.AddMeltWatch(meltQuote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
+	observer.AddMintWatch(mintQuote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
 
 	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
-	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
+	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct_v5 // Outputs are intentionally empty.
 
 	if _, err := mint.reserveMeltInputsAndMarkPending(context.Background(), request); err != nil {
 		t.Fatalf("reserveMeltInputsAndMarkPending() error = %v", err)
 	}
 
-	if states := drainMeltEventProofStates(proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_PENDING}) {
-		t.Fatalf("proof event states = %v, want [PENDING]", states)
+	if states := drainMeltEventProofStates(proofCh); !reflect.DeepEqual(states, []cashu.ProofState{cashu.PROOF_SPENT}) {
+		t.Fatalf("proof event states = %v, want [SPENT]", states)
 	}
 	if quotes := drainEvents(meltCh); len(quotes) != 1 || quotes[0].State != cashu.PAID {
 		t.Fatalf("melt events = %+v, want a single PAID event", quotes)
@@ -233,12 +248,12 @@ func TestMintPaidEventsInternalSettlementNoEventWhenCommitFails(t *testing.T) {
 	proofCh := make(chan cashu.Proof, 4)
 	meltCh := make(chan cashu.MeltRequestDB, 4)
 	mintCh := make(chan cashu.MintRequestDB, 4)
-	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})       //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMeltWatch(meltQuote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMintWatch(mintQuote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
+	observer.AddProofWatch(proofY, ProofWatchChannel{Channel: proofCh})       //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
+	observer.AddMeltWatch(meltQuote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
+	observer.AddMintWatch(mintQuote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
 
 	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
-	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
+	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct_v5 // Outputs are intentionally empty.
 
 	if _, err := mint.reserveMeltInputsAndMarkPending(context.Background(), request); err == nil {
 		t.Fatal("reserveMeltInputsAndMarkPending() error = nil, want commit error")
@@ -249,6 +264,9 @@ func TestMintPaidEventsInternalSettlementNoEventWhenCommitFails(t *testing.T) {
 	}
 	if events := drainEvents(meltCh); len(events) != 0 {
 		t.Fatalf("melt events = %+v, want none after a failed commit", events)
+	}
+	if events := drainEvents(proofCh); len(events) != 0 {
+		t.Fatalf("proof events = %+v, want none after a failed commit", events)
 	}
 }
 
@@ -268,11 +286,11 @@ func TestMintPaidEventsInternalSettlementSnapshotFailureRollsBack(t *testing.T) 
 	observer := newObserverForTest()
 	meltCh := make(chan cashu.MeltRequestDB, 4)
 	mintCh := make(chan cashu.MintRequestDB, 4)
-	observer.AddMeltWatch(meltQuote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
-	observer.AddMintWatch(mintQuote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct // Subscription ID is irrelevant.
+	observer.AddMeltWatch(meltQuote.Quote, MeltQuoteChannel{Channel: meltCh}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
+	observer.AddMintWatch(mintQuote.Quote, MintQuoteChannel{Channel: mintCh}) //nolint:exhaustruct_v5 // Subscription ID is irrelevant.
 
 	mint := newEventMint(db, newMeltEventSuccessBackend(), &observer)
-	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
+	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct_v5 // Outputs are intentionally empty.
 
 	if _, err := mint.reserveMeltInputsAndMarkPending(context.Background(), request); err == nil {
 		t.Fatal("reserveMeltInputsAndMarkPending() error = nil, want snapshot read error")
@@ -298,7 +316,7 @@ func TestMintPaidEventsInternalSettlementNilObserverSkipsExtraRead(t *testing.T)
 	proof := newMeltEventProof(t)
 
 	mint := newEventMint(db, newMeltEventSuccessBackend(), nil)
-	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct // Outputs are intentionally empty.
+	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: cashu.Proofs{proof}} //nolint:exhaustruct_v5 // Outputs are intentionally empty.
 
 	quote, err := mint.reserveMeltInputsAndMarkPending(context.Background(), request)
 	if err != nil {

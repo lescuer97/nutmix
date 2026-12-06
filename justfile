@@ -305,9 +305,7 @@ docker-db:
     #!/usr/bin/env bash
     set -euo pipefail
     echo "Starting database service..."
-    docker compose -f docker-compose.yml up -d db
-    echo "Waiting for database to be ready..."
-    until docker exec nutmix-db pg_isready -U postgrs; do sleep 1; done
+    docker compose -f docker-compose.yml up -d --wait db
     echo "Database is ready!"
 
 # Docker db down recipe

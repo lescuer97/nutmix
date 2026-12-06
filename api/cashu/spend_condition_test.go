@@ -1153,13 +1153,13 @@ func TestCheckValidWithTooManyPubkeys(t *testing.T) {
 func TestCheckValidRefundSignatureThreshold(t *testing.T) {
 	_, dataKey := btcec.PrivKeyFromBytes([]byte{2})
 	data := hex.EncodeToString(dataKey.SerializeCompressed())
-	withoutRefundKeys := SpendCondition{Type: P2PK, Data: SpendConditionData{Nonce: "", Data: data, Tags: TagsInfo{NSigRefund: 1}}} //nolint:exhaustruct // Unset tag fields represent their zero-value absence.
+	withoutRefundKeys := SpendCondition{Type: P2PK, Data: SpendConditionData{Nonce: "", Data: data, Tags: TagsInfo{NSigRefund: 1}}} //nolint:exhaustruct_v5 // Unset tag fields represent their zero-value absence.
 	if err := withoutRefundKeys.CheckValid(); !errors.Is(err, ErrInvalidSpendCondition) {
 		t.Fatalf("CheckValid() error = %v, want ErrInvalidSpendCondition", err)
 	}
 
 	_, refundKey := btcec.PrivKeyFromBytes([]byte{1})
-	withRefundKey := SpendCondition{Type: P2PK, Data: SpendConditionData{Nonce: "", Data: data, Tags: TagsInfo{ //nolint:exhaustruct // Unset tag fields represent their zero-value absence.
+	withRefundKey := SpendCondition{Type: P2PK, Data: SpendConditionData{Nonce: "", Data: data, Tags: TagsInfo{ //nolint:exhaustruct_v5 // Unset tag fields represent their zero-value absence.
 		originalTag: "", Pubkeys: nil, Sigflag: 0, NSigs: 0, Locktime: 0,
 		Refund:     []*btcec.PublicKey{refundKey},
 		NSigRefund: 1,
@@ -1171,7 +1171,7 @@ func TestCheckValidRefundSignatureThreshold(t *testing.T) {
 
 func TestCheckValidRejectsUnsupportedTypes(t *testing.T) {
 	for _, conditionType := range []SpendConditionType{AnyOneCanSpend, SpendConditionType(999)} {
-		condition := SpendCondition{Type: conditionType} //nolint:exhaustruct // This test isolates the unsupported type guard.
+		condition := SpendCondition{Type: conditionType} //nolint:exhaustruct_v5 // This test isolates the unsupported type guard.
 		if err := condition.CheckValid(); !errors.Is(err, ErrInvalidSpendCondition) {
 			t.Errorf("CheckValid() for type %d = %v, want ErrInvalidSpendCondition", conditionType, err)
 		}
@@ -1179,8 +1179,8 @@ func TestCheckValidRejectsUnsupportedTypes(t *testing.T) {
 
 	_, key := btcec.PrivKeyFromBytes([]byte{1})
 	validConditions := []SpendCondition{
-		{Type: P2PK, Data: SpendConditionData{Data: hex.EncodeToString(key.SerializeCompressed())}}, //nolint:exhaustruct // Empty tags are valid.
-		{Type: HTLC, Data: SpendConditionData{Data: strings.Repeat("ab", 32)}},                      //nolint:exhaustruct // Empty tags are valid.
+		{Type: P2PK, Data: SpendConditionData{Data: hex.EncodeToString(key.SerializeCompressed())}}, //nolint:exhaustruct_v5 // Empty tags are valid.
+		{Type: HTLC, Data: SpendConditionData{Data: strings.Repeat("ab", 32)}},                      //nolint:exhaustruct_v5 // Empty tags are valid.
 	}
 	for _, condition := range validConditions {
 		if err := condition.CheckValid(); err != nil {
@@ -1206,11 +1206,11 @@ func TestCheckValidPublicKeyPathwayDuplicates(t *testing.T) {
 		tags    TagsInfo
 		wantErr bool
 	}{
-		{name: "data duplicated in pubkeys", data: hex.EncodeToString(compressed), tags: TagsInfo{Pubkeys: []*btcec.PublicKey{key}}, wantErr: true},                                              //nolint:exhaustruct // Unset tag fields represent their zero-value absence.
-		{name: "opposite parity duplicate", data: hex.EncodeToString(compressed), tags: TagsInfo{Pubkeys: []*btcec.PublicKey{mustParsePubKey(t, flipped)}}, wantErr: true},                       //nolint:exhaustruct // Unset tag fields represent their zero-value absence.
-		{name: "refund may overlap spend pathway", data: hex.EncodeToString(compressed), tags: TagsInfo{Pubkeys: []*btcec.PublicKey{otherKey}, Refund: []*btcec.PublicKey{key}}, wantErr: false}, //nolint:exhaustruct // Unset tag fields represent their zero-value absence.
-		{name: "nil pubkey", data: "", tags: TagsInfo{Pubkeys: []*btcec.PublicKey{nil}}, wantErr: true},                                                                                          //nolint:exhaustruct // Unset tag fields represent their zero-value absence.
-		{name: "nil refund key", data: "", tags: TagsInfo{Refund: []*btcec.PublicKey{nil}}, wantErr: true},                                                                                       //nolint:exhaustruct // Unset tag fields represent their zero-value absence.
+		{name: "data duplicated in pubkeys", data: hex.EncodeToString(compressed), tags: TagsInfo{Pubkeys: []*btcec.PublicKey{key}}, wantErr: true},                                              //nolint:exhaustruct_v5 // Unset tag fields represent their zero-value absence.
+		{name: "opposite parity duplicate", data: hex.EncodeToString(compressed), tags: TagsInfo{Pubkeys: []*btcec.PublicKey{mustParsePubKey(t, flipped)}}, wantErr: true},                       //nolint:exhaustruct_v5 // Unset tag fields represent their zero-value absence.
+		{name: "refund may overlap spend pathway", data: hex.EncodeToString(compressed), tags: TagsInfo{Pubkeys: []*btcec.PublicKey{otherKey}, Refund: []*btcec.PublicKey{key}}, wantErr: false}, //nolint:exhaustruct_v5 // Unset tag fields represent their zero-value absence.
+		{name: "nil pubkey", data: "", tags: TagsInfo{Pubkeys: []*btcec.PublicKey{nil}}, wantErr: true},                                                                                          //nolint:exhaustruct_v5 // Unset tag fields represent their zero-value absence.
+		{name: "nil refund key", data: "", tags: TagsInfo{Refund: []*btcec.PublicKey{nil}}, wantErr: true},                                                                                       //nolint:exhaustruct_v5 // Unset tag fields represent their zero-value absence.
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1255,7 +1255,7 @@ func TestCheckValidHTLCHash(t *testing.T) {
 		{name: "invalid with refund", hash: "x", withRefund: true, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			condition := SpendCondition{Type: HTLC, Data: SpendConditionData{Data: tc.hash, Nonce: "", Tags: TagsInfo{}}} //nolint:exhaustruct // Tags are populated only for refund cases.
+			condition := SpendCondition{Type: HTLC, Data: SpendConditionData{Data: tc.hash, Nonce: "", Tags: TagsInfo{}}} //nolint:exhaustruct_v5 // Tags are populated only for refund cases.
 			if tc.withRefund {
 				_, refundKey := btcec.PrivKeyFromBytes([]byte{1})
 				condition.Data.Tags.Refund = []*btcec.PublicKey{refundKey}
@@ -1295,7 +1295,7 @@ func TestCheckForSigAllRejectsTooManyPubkeys(t *testing.T) {
 		t.Fatalf("json.Marshal: %v", err)
 	}
 
-	_, err = checkForSigAll(Proofs{{Secret: string(secret)}}) //nolint:exhaustruct // Other proof fields are irrelevant.
+	_, err = checkForSigAll(Proofs{{Secret: string(secret)}}) //nolint:exhaustruct_v5 // Other proof fields are irrelevant.
 	if !errors.Is(err, ErrInvalidSpendCondition) {
 		t.Fatalf("expected ErrInvalidSpendCondition, got %v", err)
 	}

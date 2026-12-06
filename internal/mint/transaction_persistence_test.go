@@ -185,7 +185,7 @@ func TestSignMintOutputsAndMarkIssuedPersistsIssuedState(t *testing.T) {
 		Quote:       "sign-save-quote",
 		Request:     RegtestRequest,
 		Unit:        cashu.Sat.String(),
-		State:       cashu.PENDING,
+		State:       cashu.PAID,
 		CheckingId:  "check-sign-save",
 		Expiry:      time.Now().Add(time.Minute).Unix(),
 		SeenAt:      time.Now().Unix(),
@@ -210,7 +210,12 @@ func TestSignMintOutputsAndMarkIssuedPersistsIssuedState(t *testing.T) {
 	}
 
 	outputs := createMintTestBlindedMessages(t, amount, activeKeys)
-	_, err = mint.signMintOutputsAndMarkIssued(ctx, cashu.PostMintBolt11Request{Signature: nil, Quote: mintRequest.Quote, Outputs: outputs}, mintRequest)
+	request := cashu.PostMintBolt11Request{Signature: nil, Quote: mintRequest.Quote, Outputs: outputs}
+	reserved, err := mint.reserveMintQuoteForIssuance(ctx, request)
+	if err != nil {
+		t.Fatalf("reserveMintQuoteForIssuance: %v", err)
+	}
+	_, err = mint.signMintOutputsAndMarkIssued(ctx, request, reserved)
 	if err != nil {
 		t.Fatalf("mint.signMintOutputsAndMarkIssued(ctx, request, mintRequest): %v", err)
 	}
@@ -360,6 +365,10 @@ func TestReserveMintQuoteKeepsPaidWhenOutputAlreadySigned(t *testing.T) {
 	if err = mint.MintDB.SaveMintRequest(tx, mintRequest); err != nil {
 		_ = mint.MintDB.Rollback(ctx, tx)
 		t.Fatalf("mint.MintDB.SaveMintRequest(tx, mintRequest): %v", err)
+	}
+	if err = mint.MintDB.ReserveBlindMessages(tx, outputs); err != nil {
+		_ = mint.MintDB.Rollback(ctx, tx)
+		t.Fatalf("ReserveBlindMessages: %v", err)
 	}
 	if err = mint.MintDB.SaveRestoreSigs(tx, recoverySigs); err != nil {
 		_ = mint.MintDB.Rollback(ctx, tx)
@@ -687,7 +696,7 @@ func TestExecuteMeltRejectsStrikeBeforeReservingInputs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mint.Signer.GetActiveKeys(): %v", err)
 	}
-	quote := cashu.MeltRequestDB{ //nolint:exhaustruct // Only persisted rejection fields are relevant.
+	quote := cashu.MeltRequestDB{ //nolint:exhaustruct_v5 // Only persisted rejection fields are relevant.
 		Amount: 2, Quote: "strike-eol-melt", Request: RegtestRequest,
 		Unit: cashu.Sat.String(), Expiry: time.Now().Add(time.Minute).Unix(),
 		FeeReserve: 1, State: cashu.UNPAID, CheckingId: "legacy-checking-id",
@@ -771,17 +780,17 @@ func TestCreateMeltQuoteUsesBackendAmountToSend(t *testing.T) {
 func TestCreateMeltQuoteRejectsFeeReserveOverflow(t *testing.T) {
 	mint := SetupMintWithLightningMockPostgres(t)
 	mint.LightningBackend = quoteAmountBackend{
-		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct // embedded test backend only needs network and errors
+		FakeWallet: lightning.FakeWallet{ //nolint:exhaustruct_v5 // embedded test backend only needs network and errors
 			Network:         *mint.LightningBackend.GetNetwork(),
 			UnpurposeErrors: []lightning.FakeWalletError{},
 		},
-		feesResponse: lightning.FeesResponse{ //nolint:exhaustruct // checking ID is irrelevant before overflow rejection
+		feesResponse: lightning.FeesResponse{ //nolint:exhaustruct_v5 // checking ID is irrelevant before overflow rejection
 			Fees:         cashu.NewAmount(cashu.Sat, math.MaxUint64),
 			AmountToSend: cashu.NewAmount(cashu.Sat, 1),
 		},
 	}
 
-	_, err := mint.CreateMeltQuote(context.Background(), cashu.PostMeltQuoteBolt11Request{ //nolint:exhaustruct // options are irrelevant
+	_, err := mint.CreateMeltQuote(context.Background(), cashu.PostMeltQuoteBolt11Request{ //nolint:exhaustruct_v5 // options are irrelevant
 		Request: RegtestRequest,
 		Unit:    cashu.Sat.String(),
 	}, Bolt11)
@@ -807,7 +816,7 @@ func TestSignMintOutputsAndMarkIssuedSendsMintEvent(t *testing.T) {
 		Quote:       "mint-event-quote",
 		Request:     RegtestRequest,
 		Unit:        cashu.Sat.String(),
-		State:       cashu.PENDING,
+		State:       cashu.PAID,
 		CheckingId:  "mint-event-check",
 		Expiry:      time.Now().Add(time.Minute).Unix(),
 		SeenAt:      time.Now().Unix(),
@@ -835,7 +844,12 @@ func TestSignMintOutputsAndMarkIssuedSendsMintEvent(t *testing.T) {
 	mint.Observer.AddMintWatch(mintRequest.Quote, MintQuoteChannel{SubId: "mint-event", Channel: mintChan})
 
 	outputs := createMintTestBlindedMessages(t, amount, activeKeys)
-	_, err = mint.signMintOutputsAndMarkIssued(ctx, cashu.PostMintBolt11Request{Signature: nil, Quote: mintRequest.Quote, Outputs: outputs}, mintRequest)
+	request := cashu.PostMintBolt11Request{Signature: nil, Quote: mintRequest.Quote, Outputs: outputs}
+	reserved, err := mint.reserveMintQuoteForIssuance(ctx, request)
+	if err != nil {
+		t.Fatalf("reserveMintQuoteForIssuance: %v", err)
+	}
+	_, err = mint.signMintOutputsAndMarkIssued(ctx, request, reserved)
 	if err != nil {
 		t.Fatalf("mint.signMintOutputsAndMarkIssued(ctx, request, mintRequest): %v", err)
 	}
@@ -857,6 +871,15 @@ func TestSignMintOutputsAndMarkIssuedSendsMintEvent(t *testing.T) {
 }
 
 func TestBolt11MeltSendsSuccessEvents(t *testing.T) {
+	testInternalBolt11Melt(t, false)
+}
+
+func TestBolt11MeltRollsBackOnChangeSigningFailure(t *testing.T) {
+	testInternalBolt11Melt(t, true)
+}
+
+func testInternalBolt11Melt(t *testing.T, failSigning bool) {
+	t.Helper()
 	mint := SetupMintWithLightningMockPostgres(t)
 	ctx := context.Background()
 
@@ -927,16 +950,68 @@ func TestBolt11MeltSendsSuccessEvents(t *testing.T) {
 
 	proofChan := make(chan cashu.Proof, 2*len(proofsForWatch))
 	meltChan := make(chan cashu.MeltRequestDB, 2)
-	mintChan := make(chan cashu.MintRequestDB, 1)
+	mintChan := make(chan cashu.MintRequestDB, 2)
 	for _, proof := range proofsForWatch {
 		mint.Observer.AddProofWatch(proof.Y.ToHex(), ProofWatchChannel{SubId: "melt-proof-event", Channel: proofChan})
 	}
 	mint.Observer.AddMeltWatch(meltQuote.Quote, MeltQuoteChannel{SubId: "melt-quote-event", Channel: meltChan})
 	mint.Observer.AddMintWatch(mintRequest.Quote, MintQuoteChannel{SubId: "melt-mint-event", Channel: mintChan})
 
-	quote, response, err := mint.bolt11Melt(ctx, cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: proofs, Outputs: nil})
+	outputs := createMintTestBlindedMessages(t, 1, activeKeys)
+	request := cashu.PostMeltBolt11Request{Quote: meltQuote.Quote, Inputs: proofs, Outputs: outputs}
+	signErr := errors.New("change signing failed")
+	if failSigning {
+		mint.Signer = failingSigner{Signer: mint.Signer, signBlindMessagesErr: signErr}
+	}
+	quote, response, meltErr := mint.bolt11Melt(ctx, request)
+	readTx, err := mint.MintDB.GetTx(ctx)
 	if err != nil {
-		t.Fatalf("mint.bolt11Melt(ctx, request): %v", err)
+		t.Fatal(err)
+	}
+	defer func() { _ = mint.MintDB.Rollback(ctx, readTx) }()
+	savedMint, err := mint.MintDB.GetMintRequestById(readTx, mintRequest.Quote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedMelt, err := mint.MintDB.GetMeltRequestById(readTx, meltQuote.Quote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedProofs, err := mint.MintDB.GetProofsFromQuote(readTx, meltQuote.Quote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := mint.MintDB.GetMeltChangeByQuote(readTx, meltQuote.Quote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failSigning {
+		if !errors.Is(meltErr, signErr) {
+			t.Fatalf("bolt11Melt error = %v, want signing failure", meltErr)
+		}
+		if savedMint.State != cashu.UNPAID || savedMelt.State != cashu.UNPAID || savedMelt.Melted || len(savedProofs) != 0 || len(refs) != 0 {
+			t.Fatalf("after signing failure: mint=%v melt=%v melted=%v proofs=%d change refs=%d", savedMint.State, savedMelt.State, savedMelt.Melted, len(savedProofs), len(refs))
+		}
+		if len(mintChan)+len(meltChan)+len(proofChan) != 0 {
+			t.Fatalf("events after signing failure: mint=%d melt=%d proof=%d", len(mintChan), len(meltChan), len(proofChan))
+		}
+		return
+	}
+	if meltErr != nil {
+		t.Fatalf("bolt11Melt: %v", meltErr)
+	}
+	if savedMint.State != cashu.PAID || savedMelt.State != cashu.PAID || !savedMelt.Melted || len(savedProofs) != 1 || savedProofs[0].State != cashu.PROOF_SPENT {
+		t.Fatalf("after settlement: mint=%v melt=%v melted=%v proofs=%+v", savedMint.State, savedMelt.State, savedMelt.Melted, savedProofs)
+	}
+	if len(refs) != 1 || refs[0].B_.ToHex() != outputs[0].B_.ToHex() {
+		t.Fatalf("persisted change output references = %+v, want submitted output", refs)
+	}
+	sigs, err := mint.MintDB.GetRestoreSigsFromBlindedMessages(readTx, []cashu.WrappedPublicKey{refs[0].B_})
+	if err != nil {
+		t.Fatalf("get change signatures: %v", err)
+	}
+	if len(response.Change) != 1 || response.Change[0].Amount != 2 || len(sigs) != 1 || sigs[0].Amount != 2 || sigs[0].C_.ToHex() != response.Change[0].C_.ToHex() {
+		t.Fatalf("change = %+v, stored = %+v; want matching 2-sat signature", response.Change, sigs)
 	}
 
 	if quote.State != cashu.PAID {
@@ -946,54 +1021,16 @@ func TestBolt11MeltSendsSuccessEvents(t *testing.T) {
 		t.Fatalf("expected melt response state PAID, got %v", response.State)
 	}
 
-	// Reservation settles the matching internal mint quote, so the melt quote is
-	// already PAID when it is first published; finalization publishes it PAID
-	// again. Both notifications carry the settled quote.
-	for i := 0; i < 2; i++ {
-		select {
-		case observedMelt := <-meltChan:
-			if observedMelt.Quote != meltQuote.Quote {
-				t.Fatalf("expected melt event quote %q, got %q", meltQuote.Quote, observedMelt.Quote)
-			}
-			if observedMelt.State != cashu.PAID {
-				t.Fatalf("expected melt event state PAID, got %v", observedMelt.State)
-			}
-			if !observedMelt.Melted {
-				t.Fatal("expected melt event to be marked melted")
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out waiting for melt event")
-		}
+	meltEvents := drainEvents(meltChan)
+	if len(meltEvents) != 1 || meltEvents[0].Quote != meltQuote.Quote || meltEvents[0].State != cashu.PAID || !meltEvents[0].Melted {
+		t.Fatalf("melt events = %+v, want one settled PAID event", meltEvents)
 	}
-
-	// The internal settlement also publishes the matching mint quote as PAID.
-	select {
-	case observedMint := <-mintChan:
-		if observedMint.Quote != mintRequest.Quote {
-			t.Fatalf("expected mint event quote %q, got %q", mintRequest.Quote, observedMint.Quote)
-		}
-		if observedMint.State != cashu.PAID {
-			t.Fatalf("expected mint event state PAID, got %v", observedMint.State)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for mint event")
+	mintEvents := drainEvents(mintChan)
+	if len(mintEvents) != 1 || mintEvents[0].Quote != mintRequest.Quote || mintEvents[0].State != cashu.PAID {
+		t.Fatalf("mint events = %+v, want one PAID event", mintEvents)
 	}
-
-	// Reservation publishes the reserved inputs as PENDING, finalization then
-	// publishes the same inputs as SPENT.
-	for _, want := range []cashu.ProofState{cashu.PROOF_PENDING, cashu.PROOF_SPENT} {
-		for range proofsForWatch {
-			select {
-			case observedProof := <-proofChan:
-				if observedProof.State != want {
-					t.Fatalf("expected proof event state %v, got %v", want, observedProof.State)
-				}
-				if observedProof.Y.PublicKey == nil {
-					t.Fatal("expected proof event Y to be populated")
-				}
-			case <-time.After(2 * time.Second):
-				t.Fatalf("timed out waiting for %v proof event", want)
-			}
-		}
+	proofEvents := drainEvents(proofChan)
+	if len(proofEvents) != 1 || proofEvents[0].State != cashu.PROOF_SPENT || proofEvents[0].Y.ToHex() != proofsForWatch[0].Y.ToHex() {
+		t.Fatalf("proof events = %+v, want only SPENT for the input", proofEvents)
 	}
 }

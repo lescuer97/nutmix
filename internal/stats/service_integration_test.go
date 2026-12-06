@@ -1,4 +1,4 @@
-//nolint:exhaustruct,contextcheck
+//nolint:exhaustruct_v5,contextcheck
 package stats
 
 import (
@@ -21,7 +21,7 @@ func TestCreateSnapshotWithRealPostgresPersistsExpectedStatsRow(t *testing.T) {
 
 	seedStatsIntegrationFixtures(t, ctx, db)
 
-	//nolint:exhaustruct // optional service hooks use zero values in this integration test
+	//nolint:exhaustruct_v5 // optional service hooks use zero values in this integration test
 	service := Service{
 		DB:  db,
 		Now: func() time.Time { return time.Unix(110, 0) },
@@ -120,7 +120,7 @@ func seedStatsIntegrationFixtures(t *testing.T, ctx context.Context, db postgres
 	}
 	defer func() { _ = db.Rollback(ctx, tx) }()
 
-	for _, seed := range []cashu.Seed{ //nolint:exhaustruct // integration fixtures only set needed seed fields
+	for _, seed := range []cashu.Seed{ //nolint:exhaustruct_v5 // integration fixtures only set needed seed fields
 		{Active: true, CreatedAt: 1, Unit: "sat", Id: "ks-sat", Version: 1, InputFeePpk: 1500, DerivationPath: "m/0", Amounts: []uint64{1}, Legacy: false},
 		{Active: true, CreatedAt: 1, Unit: "usd", Id: "ks-usd", Version: 1, InputFeePpk: 2500, DerivationPath: "m/1", Amounts: []uint64{1}, Legacy: false},
 	} {
@@ -153,10 +153,10 @@ func seedStatsIntegrationFixtures(t *testing.T, ctx context.Context, db postgres
 		t.Fatalf("insert proofs: %v", err)
 	}
 
-	if _, err := tx.Exec(ctx, `INSERT INTO recovery_signature (id, amount, "B_", "C_", created_at, dleq_e, dleq_s) VALUES
-		('ks-sat', 12, decode('07', 'hex'), decode('08', 'hex'), 14, NULL, NULL),
-		('ks-usd', 13, decode('09', 'hex'), decode('0a', 'hex'), 24, NULL, NULL)`); err != nil {
-		t.Fatalf("insert recovery_signature: %v", err)
+	if _, err := tx.Exec(ctx, `INSERT INTO blind_signatures (id, amount, "C_", created_at, state) VALUES
+		('ks-sat', 12, decode('08', 'hex'), 14, 'SIGNED'),
+		('ks-usd', 13, decode('0a', 'hex'), 24, 'SIGNED')`); err != nil {
+		t.Fatalf("insert blind_signatures: %v", err)
 	}
 
 	if err := db.Commit(ctx, tx); err != nil {

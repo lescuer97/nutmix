@@ -116,7 +116,8 @@ type MintDB interface {
 
 	GetMeltQuotesByState(state cashu.ACTION_STATE) ([]cashu.MeltRequestDB, error)
 
-	SaveProof(tx pgx.Tx, proofs []cashu.Proof) error
+	// SaveProof uses the caller’s transaction; roll it back on any error.
+	SaveProof(ctx context.Context, tx pgx.Tx, proofs []cashu.Proof) error
 	GetProofsFromSecret(tx pgx.Tx, SecretList []string) (cashu.Proofs, error)
 	GetProofsFromSecretCurve(tx pgx.Tx, Ys []cashu.WrappedPublicKey) (cashu.Proofs, error)
 	GetProofsFromQuote(tx pgx.Tx, quote string) (cashu.Proofs, error)
@@ -134,6 +135,10 @@ type MintDB interface {
 	GetNostrNotificationConfig(tx pgx.Tx) (*utils.NostrNotificationConfig, error)
 	UpdateNostrNotificationConfig(tx pgx.Tx, config utils.NostrNotificationConfig) error
 
+	ReserveBlindMessages(tx pgx.Tx, outputs []cashu.BlindedMessage) error
+	ReleaseBlindMessages(tx pgx.Tx, outputs []cashu.BlindedMessage) error
+	SaveMintOutputRefs(tx pgx.Tx, quote string, outputs []cashu.BlindedMessage) error
+	FinishMeltChange(tx pgx.Tx, quote string) error
 	SaveMeltChange(tx pgx.Tx, change []cashu.BlindedMessage, quote string) error
 	GetMeltChangeByQuote(tx pgx.Tx, quote string) ([]cashu.MeltChange, error)
 	DeleteChangeByQuote(tx pgx.Tx, quote string) error

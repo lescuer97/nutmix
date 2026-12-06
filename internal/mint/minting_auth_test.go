@@ -15,13 +15,13 @@ import (
 func TestValidateMintIssuanceAuthRejectsInvalidSignature(t *testing.T) {
 	quoteKey, _ := btcec.PrivKeyFromBytes([]byte{1})
 	signingKey, _ := btcec.PrivKeyFromBytes([]byte{2})
-	//nolint:exhaustruct // Signature is set below; only the signed fields matter here.
+	//nolint:exhaustruct_v5 // Signature is set below; only the signed fields matter here.
 	request := cashu.PostMintBolt11Request{
 		Quote: "quote",
-		//nolint:exhaustruct // Signature is set below; only the signed fields matter here.
+		//nolint:exhaustruct_v5 // Signature is set below; only the signed fields matter here.
 		Outputs: cashu.BlindedMessages{{
 			Amount: 1,
-			//nolint:exhaustruct // The blinded point is the only output field used for signing.
+			//nolint:exhaustruct_v5 // The blinded point is the only output field used for signing.
 			B_: cashu.WrappedPublicKey{PublicKey: secp256k1.PrivKeyFromBytes([]byte{3}).PubKey()},
 		}},
 	}
@@ -36,9 +36,9 @@ func TestValidateMintIssuanceAuthRejectsInvalidSignature(t *testing.T) {
 	}
 
 	var mint Mint
-	//nolint:exhaustruct // Only the quote's authorization key affects this validation.
+	//nolint:exhaustruct_v5 // Only the quote's authorization key affects this validation.
 	err = mint.validateMintIssuanceAuth(request, cashu.MintRequestDB{
-		//nolint:exhaustruct // Only the quote's authorization key affects this validation.
+		//nolint:exhaustruct_v5 // Only the quote's authorization key affects this validation.
 		Pubkey: cashu.WrappedPublicKey{PublicKey: quoteKey.PubKey()},
 	})
 	if !errors.Is(err, cashu.ErrMintQuoteNoValidSignature) {

@@ -80,6 +80,25 @@ func TestCashuAmountChangeSatToMsat(t *testing.T) {
 	}
 }
 
+func TestFiatAmountCannotConvertToLightningUnits(t *testing.T) {
+	for _, from := range []Unit{USD, EUR} {
+		for _, to := range []Unit{Sat, Msat} {
+			original := NewAmount(from, 123)
+			amount := original
+			if err := amount.To(to); !errors.Is(err, ErrCouldNotConvertUnit) || amount != original {
+				t.Fatalf("%v to %v: got %v, %v", original, to, amount, err)
+			}
+		}
+	}
+}
+
+func TestLargeMsatConversionIsExact(t *testing.T) {
+	amount := NewAmount(Msat, math.MaxUint64)
+	if err := amount.To(Sat); err != nil || amount != NewAmount(Sat, math.MaxUint64/1000) {
+		t.Fatalf("large msat to sat: got %v, %v", amount, err)
+	}
+}
+
 func TestAmountToMsatOverflowDoesNotMutate(t *testing.T) {
 	amount := NewAmount(Sat, math.MaxUint64/1000+1)
 
@@ -110,8 +129,8 @@ func TestBlindedMessagesAmountBoundaries(t *testing.T) {
 		want     uint64
 		wantErr  bool
 	}{
-		{name: "exact max", messages: BlindedMessages{{Amount: math.MaxUint64 - 1}, {Amount: 1}}, want: math.MaxUint64, wantErr: false}, //nolint:exhaustruct // only amounts matter
-		{name: "overflow", messages: BlindedMessages{{Amount: math.MaxUint64}, {Amount: 1}}, want: 0, wantErr: true},                    //nolint:exhaustruct // only amounts matter
+		{name: "exact max", messages: BlindedMessages{{Amount: math.MaxUint64 - 1}, {Amount: 1}}, want: math.MaxUint64, wantErr: false}, //nolint:exhaustruct_v5 // only amounts matter
+		{name: "overflow", messages: BlindedMessages{{Amount: math.MaxUint64}, {Amount: 1}}, want: 0, wantErr: true},                    //nolint:exhaustruct_v5 // only amounts matter
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -136,8 +155,8 @@ func TestProofsAmountBoundaries(t *testing.T) {
 		want    uint64
 		wantErr bool
 	}{
-		{name: "exact max", proofs: Proofs{{Amount: math.MaxUint64 - 1}, {Amount: 1}}, want: math.MaxUint64, wantErr: false}, //nolint:exhaustruct // only amounts matter
-		{name: "overflow", proofs: Proofs{{Amount: math.MaxUint64}, {Amount: 1}}, want: 0, wantErr: true},                    //nolint:exhaustruct // only amounts matter
+		{name: "exact max", proofs: Proofs{{Amount: math.MaxUint64 - 1}, {Amount: 1}}, want: math.MaxUint64, wantErr: false}, //nolint:exhaustruct_v5 // only amounts matter
+		{name: "overflow", proofs: Proofs{{Amount: math.MaxUint64}, {Amount: 1}}, want: 0, wantErr: true},                    //nolint:exhaustruct_v5 // only amounts matter
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

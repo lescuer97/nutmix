@@ -34,10 +34,10 @@ func mppTestInvoice(t *testing.T) (string, *zpay32.Invoice) {
 }
 
 func mppTwoHopRoute() *lnrpc.Route {
-	return &lnrpc.Route{ //nolint:exhaustruct
+	return &lnrpc.Route{ //nolint:exhaustruct_v5
 		Hops: []*lnrpc.Hop{
-			{PubKey: "hop0"}, //nolint:exhaustruct
-			{PubKey: "hop1"}, //nolint:exhaustruct
+			{PubKey: "hop0"}, //nolint:exhaustruct_v5
+			{PubKey: "hop1"}, //nolint:exhaustruct_v5
 		},
 	}
 }
@@ -57,11 +57,11 @@ func TestLNDMPPUsesPrincipalAmountAndMsatQueryUnits(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lightningServer := &mppRouteSafetyLightningServer{routes: []*lnrpc.Route{mppTwoHopRoute()}} //nolint:exhaustruct
-			conn := startMPPRouteSafetyBackend(t, lightningServer, &mppRouteSafetyRouterServer{})       //nolint:exhaustruct
+			lightningServer := &mppRouteSafetyLightningServer{routes: []*lnrpc.Route{mppTwoHopRoute()}} //nolint:exhaustruct_v5
+			conn := startMPPRouteSafetyBackend(t, lightningServer, &mppRouteSafetyRouterServer{})       //nolint:exhaustruct_v5
 
-			response, err := (LndGrpcWallet{grpcClient: conn}).PayInvoice( //nolint:exhaustruct
-				cashu.MeltRequestDB{Request: invoiceString}, invoice, tt.feeReserve, true, tt.amount, //nolint:exhaustruct
+			response, err := (LndGrpcWallet{grpcClient: conn}).PayInvoice( //nolint:exhaustruct_v5
+				cashu.MeltRequestDB{Request: invoiceString}, invoice, tt.feeReserve, true, tt.amount, //nolint:exhaustruct_v5
 			)
 			if err != nil {
 				t.Fatalf("PayInvoice: %v", err)
@@ -102,7 +102,7 @@ func (s *mppRouteSafetyLightningServer) QueryRoutes(_ context.Context, req *lnrp
 	defer s.mu.Unlock()
 	s.calls++
 	s.lastQuery = req
-	return &lnrpc.QueryRoutesResponse{Routes: s.routes}, nil //nolint:exhaustruct
+	return &lnrpc.QueryRoutesResponse{Routes: s.routes}, nil //nolint:exhaustruct_v5
 }
 
 func (s *mppRouteSafetyLightningServer) callCount() int {
@@ -144,17 +144,17 @@ func (s *mppRouteSafetyRouterServer) callCount() int {
 }
 
 func mppSucceededAttempt() *lnrpc.HTLCAttempt {
-	return &lnrpc.HTLCAttempt{ //nolint:exhaustruct
+	return &lnrpc.HTLCAttempt{ //nolint:exhaustruct_v5
 		Status:   lnrpc.HTLCAttempt_SUCCEEDED,
-		Route:    &lnrpc.Route{}, //nolint:exhaustruct
+		Route:    &lnrpc.Route{}, //nolint:exhaustruct_v5
 		Preimage: make([]byte, 32),
 	}
 }
 
 func mppTemporaryChannelFailure(sourceIndex uint32) *lnrpc.HTLCAttempt {
-	return &lnrpc.HTLCAttempt{ //nolint:exhaustruct
+	return &lnrpc.HTLCAttempt{ //nolint:exhaustruct_v5
 		Status: lnrpc.HTLCAttempt_FAILED,
-		Failure: &lnrpc.Failure{ //nolint:exhaustruct
+		Failure: &lnrpc.Failure{ //nolint:exhaustruct_v5
 			Code:               lnrpc.Failure_TEMPORARY_CHANNEL_FAILURE,
 			FailureSourceIndex: sourceIndex,
 		},
@@ -196,8 +196,8 @@ func mppPayInvoiceWithinDeadline(t *testing.T, conn *grpc.ClientConn, invoiceStr
 
 	done := make(chan struct{}, 1)
 	go func() {
-		response, payErr = (LndGrpcWallet{grpcClient: conn}).PayInvoice( //nolint:exhaustruct
-			cashu.MeltRequestDB{Request: invoiceString}, invoice, cashu.NewAmount(cashu.Sat, 2), true, cashu.NewAmount(cashu.Sat, 12), //nolint:exhaustruct
+		response, payErr = (LndGrpcWallet{grpcClient: conn}).PayInvoice( //nolint:exhaustruct_v5
+			cashu.MeltRequestDB{Request: invoiceString}, invoice, cashu.NewAmount(cashu.Sat, 2), true, cashu.NewAmount(cashu.Sat, 12), //nolint:exhaustruct_v5
 		)
 		done <- struct{}{}
 	}()
@@ -207,7 +207,7 @@ func mppPayInvoiceWithinDeadline(t *testing.T, conn *grpc.ClientConn, invoiceStr
 		return response, payErr
 	case <-time.After(15 * time.Second):
 		t.Fatalf("PayInvoice did not return within the deadline; retry loop is not bounded")
-		return PaymentResponse{}, nil //nolint:exhaustruct
+		return PaymentResponse{}, nil //nolint:exhaustruct_v5
 	}
 }
 
@@ -215,22 +215,22 @@ func mppPayInvoiceWithinDeadline(t *testing.T, conn *grpc.ClientConn, invoiceStr
 // directly, covering index zero, the final-node index (== hop count), indexes
 // beyond the hop count, nil hops and non-existent routes.
 func TestLNDMPPRouteFailureHopsBoundsIndex(t *testing.T) {
-	threeHopRoute := &lnrpc.Route{ //nolint:exhaustruct
+	threeHopRoute := &lnrpc.Route{ //nolint:exhaustruct_v5
 		Hops: []*lnrpc.Hop{
-			{PubKey: "hop0"}, //nolint:exhaustruct
-			{PubKey: "hop1"}, //nolint:exhaustruct
-			{PubKey: "hop2"}, //nolint:exhaustruct
+			{PubKey: "hop0"}, //nolint:exhaustruct_v5
+			{PubKey: "hop1"}, //nolint:exhaustruct_v5
+			{PubKey: "hop2"}, //nolint:exhaustruct_v5
 		},
 	}
-	routeWithNilSourceHop := &lnrpc.Route{ //nolint:exhaustruct
+	routeWithNilSourceHop := &lnrpc.Route{ //nolint:exhaustruct_v5
 		Hops: []*lnrpc.Hop{
 			nil,
-			{PubKey: "hop1"}, //nolint:exhaustruct
+			{PubKey: "hop1"}, //nolint:exhaustruct_v5
 		},
 	}
-	routeWithNilDestinationHop := &lnrpc.Route{ //nolint:exhaustruct
+	routeWithNilDestinationHop := &lnrpc.Route{ //nolint:exhaustruct_v5
 		Hops: []*lnrpc.Hop{
-			{PubKey: "hop0"}, //nolint:exhaustruct
+			{PubKey: "hop0"}, //nolint:exhaustruct_v5
 			nil,
 		},
 	}
@@ -243,7 +243,7 @@ func TestLNDMPPRouteFailureHopsBoundsIndex(t *testing.T) {
 		failureIndex    uint32
 	}{
 		{name: "nil route", route: nil, failureIndex: 1, wantSource: "", wantDestination: ""},
-		{name: "empty hop list", route: &lnrpc.Route{}, failureIndex: 1, wantSource: "", wantDestination: ""}, //nolint:exhaustruct
+		{name: "empty hop list", route: &lnrpc.Route{}, failureIndex: 1, wantSource: "", wantDestination: ""}, //nolint:exhaustruct_v5
 		{name: "index zero is sender", route: threeHopRoute, failureIndex: 0, wantSource: "", wantDestination: "hop0"},
 		{name: "first hop", route: threeHopRoute, failureIndex: 1, wantSource: "hop0", wantDestination: "hop1"},
 		{name: "middle hop", route: threeHopRoute, failureIndex: 2, wantSource: "hop1", wantDestination: "hop2"},
@@ -302,7 +302,7 @@ func TestLNDMPPRouteIndexSafetyDoesNotPanicOrSpin(t *testing.T) {
 		},
 		{
 			name:            "empty hop list",
-			routes:          []*lnrpc.Route{{}}, //nolint:exhaustruct
+			routes:          []*lnrpc.Route{{}}, //nolint:exhaustruct_v5
 			responses:       nil,
 			wantErr:         true,
 			wantQueryCalls:  mppPartialPaymentAttempts,
@@ -344,8 +344,8 @@ func TestLNDMPPRouteIndexSafetyDoesNotPanicOrSpin(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lightningServer := &mppRouteSafetyLightningServer{routes: tt.routes} //nolint:exhaustruct
-			routerServer := &mppRouteSafetyRouterServer{responses: tt.responses} //nolint:exhaustruct
+			lightningServer := &mppRouteSafetyLightningServer{routes: tt.routes} //nolint:exhaustruct_v5
+			routerServer := &mppRouteSafetyRouterServer{responses: tt.responses} //nolint:exhaustruct_v5
 			conn := startMPPRouteSafetyBackend(t, lightningServer, routerServer)
 
 			response, err := mppPayInvoiceWithinDeadline(t, conn, invoiceString, invoice)
@@ -379,22 +379,22 @@ func TestLNDMPPRouteIndexSafetyDoesNotPanicOrSpin(t *testing.T) {
 // mppInFlightAttempt is a SendToRouteV2 response for an HTLC that LND has
 // accepted into the network but not yet resolved.
 func mppInFlightAttempt() *lnrpc.HTLCAttempt {
-	return &lnrpc.HTLCAttempt{Status: lnrpc.HTLCAttempt_IN_FLIGHT} //nolint:exhaustruct
+	return &lnrpc.HTLCAttempt{Status: lnrpc.HTLCAttempt_IN_FLIGHT} //nolint:exhaustruct_v5
 }
 
 // mppUnknownStatusAttempt is a SendToRouteV2 response whose status this build
 // does not recognize. It must be treated as an ambiguous payment, never as a
 // failure, and must not be retried.
 func mppUnknownStatusAttempt() *lnrpc.HTLCAttempt {
-	return &lnrpc.HTLCAttempt{Status: lnrpc.HTLCAttempt_HTLCStatus(99)} //nolint:exhaustruct
+	return &lnrpc.HTLCAttempt{Status: lnrpc.HTLCAttempt_HTLCStatus(99)} //nolint:exhaustruct_v5
 }
 
 // mppTerminalFailureAttempt is a SendToRouteV2 response for a non-retryable
 // failure (not TEMPORARY_CHANNEL_FAILURE).
 func mppTerminalFailureAttempt() *lnrpc.HTLCAttempt {
-	return &lnrpc.HTLCAttempt{ //nolint:exhaustruct
+	return &lnrpc.HTLCAttempt{ //nolint:exhaustruct_v5
 		Status: lnrpc.HTLCAttempt_FAILED,
-		Failure: &lnrpc.Failure{ //nolint:exhaustruct
+		Failure: &lnrpc.Failure{ //nolint:exhaustruct_v5
 			Code: lnrpc.Failure_INCORRECT_OR_UNKNOWN_PAYMENT_DETAILS,
 		},
 	}
@@ -442,8 +442,8 @@ func TestLNDMPPPartialResponseStatusHandling(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lightningServer := &mppRouteSafetyLightningServer{routes: []*lnrpc.Route{twoHopRoute}} //nolint:exhaustruct
-			routerServer := &mppRouteSafetyRouterServer{responses: tt.responses}                   //nolint:exhaustruct
+			lightningServer := &mppRouteSafetyLightningServer{routes: []*lnrpc.Route{twoHopRoute}} //nolint:exhaustruct_v5
+			routerServer := &mppRouteSafetyRouterServer{responses: tt.responses}                   //nolint:exhaustruct_v5
 			conn := startMPPRouteSafetyBackend(t, lightningServer, routerServer)
 
 			response, err := mppPayInvoiceWithinDeadline(t, conn, invoiceString, invoice)
@@ -495,8 +495,8 @@ func TestLNDMPPAmountlessInvoiceRejectedBeforeRoute(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lightningServer := &mppRouteSafetyLightningServer{routes: []*lnrpc.Route{twoHopRoute}} //nolint:exhaustruct
-			routerServer := &mppRouteSafetyRouterServer{}                                          //nolint:exhaustruct
+			lightningServer := &mppRouteSafetyLightningServer{routes: []*lnrpc.Route{twoHopRoute}} //nolint:exhaustruct_v5
+			routerServer := &mppRouteSafetyRouterServer{}                                          //nolint:exhaustruct_v5
 			conn := startMPPRouteSafetyBackend(t, lightningServer, routerServer)
 
 			response, err := mppPayInvoiceWithinDeadline(t, conn, invoiceString, tt.invoice)
