@@ -7,8 +7,8 @@ import (
 	"github.com/lescuer97/nutmix/api/cashu"
 )
 
-// Preparation may contact a remote signer. The caller has already closed its
-// read transaction and must revalidate the captured reservation before writing.
+// The caller has already closed its read transaction and must revalidate the
+// captured reservation before writing.
 func (m *Mint) prepareMeltRefreshSettlement(quote cashu.MeltRequestDB, proofs cashu.Proofs, change []cashu.MeltChange, preimage string, fee cashu.Amount) (cashu.MeltRequestDB, []cashu.RecoverSigDB, error) {
 	unit, err := cashu.UnitFromString(quote.Unit)
 	if err != nil {
