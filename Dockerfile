@@ -5,7 +5,7 @@ ARG TARGETOS
 ARG TARGETARCH
 
 # Install build dependencies
-RUN apk add --no-cache curl unzip bash git
+RUN apk add --no-cache curl unzip bash git libstdc++
 
 # Install just
 RUN curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin
