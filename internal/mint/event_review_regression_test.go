@@ -234,7 +234,7 @@ func TestReviewBlockingSignerAllowsUnrelatedSnapshotAndTransition(t *testing.T) 
 				t.Fatalf("signer called with %d open transactions", open)
 			}
 			if !m.transitionMu.TryLock() {
-				t.Fatal("remote signer held the transition mutex")
+				t.Fatal("signer held the transition mutex")
 			}
 			m.transitionMu.Unlock()
 			// Use a different point so this transition cannot invalidate the

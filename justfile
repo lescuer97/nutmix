@@ -39,7 +39,7 @@ run-dev: build-dev
     ./{{BUILD_DIR}}/{{APP_NAME}} {{RUN_ARGS}}
 
 # Build recipe
-build: gen-proto gen-templ web-build-prod
+build: gen-templ web-build-prod
     #!/usr/bin/env bash
     set -euo pipefail
     echo "Building {{APP_NAME}} v{{VERSION}}..."
@@ -51,7 +51,7 @@ build: gen-proto gen-templ web-build-prod
         -trimpath -o {{BUILD_DIR}}/{{APP_NAME}} cmd/nutmix/*.go
 
 # Build recipe
-build-dev: gen-proto gen-templ web-build-dev
+build-dev: gen-templ web-build-dev
     #!/usr/bin/env bash
     set -euo pipefail
     echo "Building {{APP_NAME}} v{{VERSION}}..."
@@ -69,25 +69,7 @@ install-deps:
     echo "Checking dependencies..."
 
     # Install Go tools (pinned versions)
-    go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
-    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.0
-    go install github.com/favadi/protoc-go-inject-tag@v1.4.0
     go install github.com/a-h/templ/cmd/templ@v0.3.960
-
-    # Check protobuf-compiler
-    if ! command -v protoc >/dev/null 2>&1; then
-      echo "Installing protobuf-compiler..."
-      if command -v apt-get >/dev/null 2>&1; then
-        sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      elif command -v brew >/dev/null 2>&1; then
-        brew install protobuf
-      else
-        echo "Please install protobuf-compiler manually for your system"
-        exit 1
-      fi
-    else
-      echo "protobuf-compiler already installed"
-    fi
 
     # Download Go module dependencies only if needed
     if [ ! -f go.sum ] || [ go.mod -nt go.sum ]; then
@@ -106,12 +88,6 @@ install-deps:
 
     echo "Dependencies check completed"
 
-# Generate protobuf code
-gen-proto:
-    #!/usr/bin/env bash
-    echo "Generating protobuf code..."
-    protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative --experimental_allow_proto3_optional internal/gen/signer.proto
-    protoc-go-inject-tag -input="./internal/gen/*.pb.go"
 # ============================
 # Web Dashaboard
 # ============================

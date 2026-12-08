@@ -17,18 +17,18 @@ import (
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
-	"github.com/lescuer97/nutmix/internal/database"
+
 	"github.com/lescuer97/nutmix/internal/database/postgresql"
 	"github.com/lescuer97/nutmix/internal/mint"
 	"github.com/lescuer97/nutmix/internal/routes"
 	"github.com/lescuer97/nutmix/internal/routes/admin"
 	"github.com/lescuer97/nutmix/internal/routes/middleware"
-	"github.com/lescuer97/nutmix/internal/signer"
+
 	"github.com/lescuer97/nutmix/internal/stats"
 	"github.com/lightningnetwork/lnd/zpay32"
 
 	localsigner "github.com/lescuer97/nutmix/internal/signer/local_signer"
-	remoteSigner "github.com/lescuer97/nutmix/internal/signer/remote_signer"
+
 	"github.com/lescuer97/nutmix/internal/utils"
 )
 
@@ -101,13 +101,13 @@ func main() {
 		log.Fatalf("mint.SetUpConfigDB(ctx, db): %+v ", err)
 	}
 
-	signer, err := GetSignerFromValue(os.Getenv("SIGNER_TYPE"), db)
+	signer, err := localsigner.SetupLocalSigner(db)
 	if err != nil {
-		log.Fatalf("signer.GetSignerFromValue(os.Getenv(), db): %+v ", err)
+		log.Fatalf("localsigner.SetupLocalSigner(db): %+v ", err)
 	}
 
 	// remove mint private key from variable
-	mint, err := mint.SetUpMint(startupCtx, config, nostrNotificationConfig, db, signer)
+	mint, err := mint.SetUpMint(startupCtx, config, nostrNotificationConfig, db, &signer)
 
 	if err != nil {
 		slog.Warn("SetUpMint", slog.Any("error", err))
@@ -199,36 +199,5 @@ func main() {
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("server forced to shutdown", slog.Any("error", err))
-	}
-}
-
-const MemorySigner = "memory"
-const AbstractSocketSigner = "abstract_socket"
-const NetworkSigner = "network"
-
-func GetSignerFromValue(signerType string, db database.MintDB) (signer.Signer, error) {
-	switch signerType {
-	case MemorySigner:
-		signer, err := localsigner.SetupLocalSigner(db)
-		if err != nil {
-			return &signer, fmt.Errorf("localsigner.SetupLocalSigner(db): %w", err)
-		}
-		return &signer, nil
-	case AbstractSocketSigner:
-		signer, err := remoteSigner.SetupRemoteSigner(false, os.Getenv("NETWORK_SIGNER_ADDRESS"))
-		if err != nil {
-			return &signer, fmt.Errorf("socketremotesigner.SetupSocketSigner(): %w", err)
-		}
-		return &signer, nil
-
-	case NetworkSigner:
-		signer, err := remoteSigner.SetupRemoteSigner(true, os.Getenv("NETWORK_SIGNER_ADDRESS"))
-		if err != nil {
-			return &signer, fmt.Errorf("socketremotesigner.SetupSocketSigner(): %w", err)
-		}
-		return &signer, nil
-
-	default:
-		return nil, fmt.Errorf("no signer type has been selected")
 	}
 }

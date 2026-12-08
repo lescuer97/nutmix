@@ -29,7 +29,7 @@ You'll need  the correct variables in an `.env` file first. Use the env.example 
 - You need to make sure to use a strong `POSTGRES_PASSWORD` and make user the username and password are the same in the
 `DATABASE_URL`
 
-- Add private key using the `MINT_PRIVATE_KEY` enviroment variable or pick connect to a remote signer. 
+- Add the mint's private key using the required `MINT_PRIVATE_KEY` environment variable. Signing is performed locally.
 
 - To login into the admin dashboard and change the rest of settings add your npub to `ADMIN_NOSTR_NPUB` enviroment variable. 
 
@@ -44,26 +44,6 @@ If you have this correctly setup it should be as easy as running a simple docker
 docker compose up -d 
 ```
 
-## Setting up a remote signer.
-
-Right now there are two remote signer implementations. 
-
-- [Nutvault](https://github.com/lescuer97/nutvault)
-- [cdk-signatory](https://github.com/cashubtc/cdk/tree/main/crates/cdk-signatory)
-
-There is a new enviroment variable called `SIGNER_TYPE`. If you want to use the remote signer you need to set the
-options `abstract_socket` or `network`. This will then will look for the signer to connect.  If you pick network you
-will also need to set the `NETWORK_SIGNER_ADDRESS` env variable.
-
-### Setup mTLS for signer
-The mint communicates with the remote signer using mTLS.
-You will need to set environment variables for signaling the routes for mTLS.
-
-```bash
-SIGNER_CLIENT_TLS_KEY=<route to file>
-SIGNER_CLIENT_TLS_CERT=<route to file>
-SIGNER_CA_CERT=<route to file>
-```
 
 ## Video Walkthrough
 #### Video on .env setup
